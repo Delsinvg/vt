@@ -8,6 +8,7 @@ use super::{appointment_option, plain};
 use crate::appointments::{Planned, Schedule};
 use crate::dates::Period;
 use crate::inbox::NewTodo;
+use crate::meeting::link_to;
 use crate::picker::Prompt;
 use crate::vault::{Vault, VaultTodo};
 
@@ -44,7 +45,7 @@ impl Candidate<'_> {
             due: Some(self.due),
             recurrence: None,
             project: None,
-            meeting: None,
+            meeting: Some(link_to(self.planned)),
         }
     }
 }
@@ -92,6 +93,13 @@ fn not_yet_todos<'a>(
         .iter()
         .filter_map(|found| Some((found.todo.text.clone(), found.todo.due?)))
         .collect();
+    let linked: HashSet<(String, NaiveDate)> = todos
+        .iter()
+        .filter_map(|found| {
+            let link = found.todo.meeting.as_ref()?;
+            Some((link.title.clone(), link.day))
+        })
+        .collect();
 
     let mut candidates: Vec<Candidate> = planned
         .iter()
@@ -112,7 +120,11 @@ fn not_yet_todos<'a>(
                 right.title(),
             ))
     });
-    candidates.retain(|candidate| taken.insert((candidate.title().to_string(), candidate.due)));
+    candidates.retain(|candidate| {
+        let link = link_to(candidate.planned);
+        !linked.contains(&(link.title, link.day))
+            && taken.insert((candidate.title().to_string(), candidate.due))
+    });
     candidates
 }
 
@@ -224,7 +236,7 @@ mod tests {
         );
         assert_eq!(
             picked.inbox,
-            "# Inbox\n- [ ] Verlof 📅 2026-12-01\n- [ ] Tandarts bellen 📅 2026-12-02\n"
+            "# Inbox\n- [ ] Verlof [meeting:: Verlof 2026-11-29] 📅 2026-12-01\n- [ ] Tandarts bellen [meeting:: Tandarts bellen 2026-12-02] 📅 2026-12-02\n"
         );
         assert_eq!(
             picked.out,
@@ -332,5 +344,27 @@ mod tests {
                 until: day(7),
             }
         );
+    }
+
+    #[test]
+    fn leaves_out_a_meeting_that_already_has_a_todo_with_other_text() {
+        let mut prompt = ScriptedPrompt::picking(Vec::new(), None, true);
+
+        let picked = pick(
+            &[(
+                "Inbox.md",
+                "- [ ] Slides maken [meeting:: Demo 2026-12-03] 📅 2026-12-02\n",
+            )],
+            &schedule(),
+            &mut prompt,
+        )
+        .unwrap();
+
+        assert!(
+            !picked.shown.iter().any(|option| option.contains("Demo")),
+            "{:?}",
+            picked.shown
+        );
+        assert_eq!(picked.shown.len(), 3);
     }
 }

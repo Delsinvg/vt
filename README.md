@@ -268,7 +268,7 @@ $ vt inbox --calendar
 Added to inbox: Call the dentist (due 2026-12-02)
 ```
 
-An appointment that is already a todo, with the same text and date, is left out of the list, also after you checked it off or archived it, so you are never offered the same one twice.
+The todo is tied to its appointment, like `@meeting-…` below. An appointment that already has a todo, checked off or archived ones included, is left out of the list.
 
 ### Todos for a meeting
 
@@ -285,6 +285,16 @@ vt due slides @meeting-cpo                        # tie an existing todo to a me
 ```
 
 Dashes in the search stand for spaces, so `@meeting-cpo-meeting` searches "cpo meeting", and a small typo is forgiven. When several meetings match, such as a weekly one, you pick which; `@meeting` alone lists them all. The link is a Dataview inline field, so Obsidian shows it as plain text. `vt due … @none` removes it together with the date.
+
+```
+$ vt agenda -mt
+2026-12-01  today    Ask for the figures  → CPO Meeting  (MyEV)
+2026-12-02           13:00-14:00  CPO Meeting  (work)
+                                  ○ Prepare the slides  (Inbox)
+                                  ○ Ask for the figures  (MyEV)
+```
+
+With `-mt`, the todos for a meeting sit under it; one due earlier shows on its own day as well. `vt agenda` and `vt todo` name the meeting with `→`.
 
 ### Dates
 

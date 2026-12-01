@@ -33,6 +33,7 @@ use crate::config::Layout;
 use crate::dates::{Calendar, Period};
 use crate::output::Style;
 use crate::select;
+use crate::todo::MeetingLink;
 use crate::vault::VaultTodo;
 
 const DAYS_TO_LINK_FROM: u64 = 28;
@@ -83,6 +84,10 @@ fn bottom_up(chosen: Vec<&VaultTodo>) -> Vec<(usize, &VaultTodo)> {
 
 fn open_todos(todos: &[VaultTodo]) -> Vec<&VaultTodo> {
     todos.iter().filter(|found| !found.todo.done).collect()
+}
+
+fn meeting_label(link: &MeetingLink, style: Style) -> String {
+    style.dim(&format!("→ {}", link.title))
 }
 
 fn repeat_label(rule: &str, style: Style) -> String {

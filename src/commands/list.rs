@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
 
-use super::{note_name, open_todos, plain, repeat_label, title_of};
+use super::{meeting_label, note_name, open_todos, plain, repeat_label, title_of};
 use crate::markdown::heading_text;
 use crate::output::Style;
 use crate::select;
@@ -106,6 +106,11 @@ fn write_note(
                 .recurrence
                 .as_deref()
                 .map(|rule| repeat_label(rule, style)),
+            found
+                .todo
+                .meeting
+                .as_ref()
+                .map(|link| meeting_label(link, style)),
         ]
         .into_iter()
         .flatten()
@@ -308,5 +313,19 @@ mod tests {
         assert!(rendered.contains(&terminal.overdue("📅 2026-11-18")));
         assert!(rendered.contains(&terminal.due_today("📅 2026-11-20")));
         assert!(rendered.contains(&terminal.dim("📅 2026-11-27")));
+    }
+
+    #[test]
+    fn shows_the_meeting_a_todo_is_for() {
+        let todos = vec![found(
+            "Inbox.md",
+            &[],
+            "- [ ] Slides maken [meeting:: CPO Meeting 2026-11-24] 📅 2026-11-23",
+        )];
+
+        assert_eq!(
+            render(&todos, Scope::All),
+            "Inbox\n  ○ Slides maken  📅 2026-11-23  → CPO Meeting\n"
+        );
     }
 }
