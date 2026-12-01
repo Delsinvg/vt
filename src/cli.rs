@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand};
     version,
     arg_required_else_help = true,
     about = "Todos in your Markdown notes, from the terminal",
-    after_help = "Configuration (~/.config/vt/config.toml, every setting optional):\n  vault = \"~/Documents/notes\"   where your notes are; the VAULT variable wins over this\n  inbox = \"Inbox.md\"           the note new todos go to\n  section = \"Todo\"             the '## ' section that projects collect todos in\n  agent_section = \"Agent\"      the '## ' section for an AI agent's own todos\n  ignore = [\"Templates\"]       folders, relative to the vault, that vt skips\n  week_ends_on = \"friday\"      the day @thisweek and @nextweek point to\n  month_ends_on = \"last\"       the day @thismonth, @nextmonth and @every-month point to\n  open_with = \"zed {file}:{line}\"  how vt open opens a note; Obsidian without it\n  archive_after_days = 30      how long a checked-off todo stays in its note (vt archive)\n  hook_instruction = \"...\"     what Claude Code does with the project note (vt hook)"
+    after_help = "Configuration (~/.config/vt/config.toml, every setting optional):\n  vault = \"~/Documents/notes\"   where your notes are; the VAULT variable wins over this\n  inbox = \"Inbox.md\"           the note new todos go to\n  section = \"Todo\"             the '## ' section that projects collect todos in\n  agent_section = \"Agent\"      the '## ' section for an AI agent's own todos\n  ignore = [\"Templates\"]       folders, relative to the vault, that vt skips\n  week_ends_on = \"friday\"      the day @thisweek and @nextweek point to\n  month_ends_on = \"last\"       the day @thismonth, @nextmonth and @every-month point to\n  open_with = \"zed {file}:{line}\"  how vt open opens a note; Obsidian without it\n  archive_after_days = 30      how long a checked-off todo stays in its note (vt archive)\n  calendars = [{ name = \"work\", url = \"https://…/calendar.ics\" }]\n                               calendars that vt agenda and vt inbox --calendar read\n  calendar_days = 2            how many days of appointments vt agenda shows\n  hook_instruction = \"...\"     what Claude Code does with the project note (vt hook)"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -39,7 +39,7 @@ pub enum Command {
     },
 
     #[command(
-        about = "Show every open todo with a due date, earliest first",
+        about = "Show every open todo with a due date, earliest first, and the appointments in your calendars",
         after_help = "Examples:\n  vt agenda\n  vt agenda garden"
     )]
     Agenda {
@@ -64,7 +64,7 @@ pub enum Command {
     },
 
     #[command(
-        about = "Add a todo to your inbox, or show the inbox without text",
+        about = "Add a todo to your inbox, or show the inbox without text; --calendar picks from your calendars",
         after_help = "Examples:\n  vt inbox Call the plumber\n  vt inbox Call the plumber @tomorrow\n  vt inbox Rake the leaves +garden     (straight into a project)\n  vt inbox Review https://gitlab.com/acme/shop/-/merge_requests/12\n  vt inbox --calendar                  (pick from your calendars)\n\nDates: today, tomorrow, monday..sunday, thisweek, nextweek, thismonth, nextmonth, 25/11, 2026-12-01 (Dutch words work too)"
     )]
     Inbox {

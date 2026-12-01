@@ -26,6 +26,7 @@ Added to inbox: Review shop!12 (due 2026-11-27)
 
 $ vt agenda
 2026-11-22  overdue  Fix the tap  (Kitchen)
+2026-11-23  today    09:30-09:45  Stand-up  (work)
 2026-11-23  today    Call the plumber  (Inbox)
 2026-11-27           Review shop!12  (Inbox)
 
@@ -82,6 +83,11 @@ week_ends_on = "friday"            # the day @thisweek and @nextweek point to
 month_ends_on = "last"             # the day @thismonth and @nextmonth point to: "last" or 1 to 31
 open_with = "zed {file}:{line}"    # how vt open opens a note; Obsidian when left out
 archive_after_days = 30            # how long a checked-off todo stays in its note before vt archive moves it
+calendars = [                      # calendars vt agenda and vt inbox --calendar read; none by default
+  { name = "work", url = "https://outlook.office365.com/owa/calendar/…/calendar.ics" },
+  { name = "home", url = "webcal://p01-caldav.icloud.com/published/2/…" },
+]
+calendar_days = 2                  # how many days of appointments vt agenda shows, starting today
 hook_instruction = "..."           # what Claude Code does with the project note
 ```
 
@@ -143,9 +149,9 @@ The optional `repos:` list links the note to one or more git repositories. Insid
 | Command | What it does |
 |---|---|
 | `vt todo [project]` | Open todos, grouped per note and heading, with due dates. Inside a project's repository only that project; `--all` for everything, `--agent` for the agent's todos |
-| `vt agenda [project]` | Every open todo with a due date, earliest first; overdue in red, today in yellow |
+| `vt agenda [project]` | Every open todo with a due date, earliest first; overdue in red, today in yellow. Without a project, also the appointments in your calendars for the coming `calendar_days` |
 | `vt recap [period]` | What you checked off, archived todos included; `--project` to narrow it down |
-| `vt inbox [text]` | Add a todo, or show the inbox without text |
+| `vt inbox [text]` | Add a todo, or show the inbox without text. `--calendar` picks appointments from your calendars to add as todos |
 | `vt tick [search]` | Check off a todo; without a search term you pick from a list. A repeating todo comes back with its next date |
 | `vt due [search] [@date]` | Set, change or clear (`@none`) a due date or repetition; asks for the date when you leave it out |
 | `vt move [search] [+project]` | Move a todo, with its details, into a project |
@@ -214,6 +220,43 @@ Dated 1 checked-off todo in Kitchen without a date; they go to the archive in 30
 ```
 
 `Garden/Garden archive.md` keeps the headings the todos sat under, so `## Agent` todos stay the agent's. A todo checked off without a `✅` date, by hand or in Obsidian without the Tasks plugin, first gets today's date. `vt recap` counts an archived todo for the project it came from, and `vt move` never offers an archive as a project. Run it whenever you like: twice in a row, the second run does nothing.
+
+### Appointments from your calendars
+
+`vt` can read your calendars, so `vt agenda` shows your meetings next to your todos, and something your calendar reminds you of becomes a todo that stays until you check it off. It only reads: nothing in your calendars changes.
+
+Give `vt` the iCalendar (`.ics`) link of each calendar under `calendars` in the config. Most calendars hand one out:
+
+| Calendar | Where to find the link |
+|---|---|
+| Outlook | Outlook on the web: Settings, Calendar, Shared calendars, Publish a calendar. Pick the calendar and *Can view all details*, then copy the ICS link. Your organisation can switch publishing off |
+| iCloud | Calendar on a Mac: right-click the calendar, Share Calendar, tick Public Calendar and copy the `webcal://` link |
+| Google | Settings, the calendar under *Settings for my calendars*, Integrate calendar, *Secret address in iCal format* |
+
+Anyone with such a link can read that calendar, so keep it in `~/.config/vt/config.toml` and not in your vault, which you may sync or share. `vt` never prints the link, not even when a calendar fails to load.
+
+```
+$ vt agenda
+2026-12-01  today    all day      Leave  (home)
+2026-12-01  today    09:30-09:45  Stand-up  (work)
+2026-12-01  today    Call the plumber  (Inbox)
+2026-12-02           10:00-11:00  Demo  (work)
+```
+
+Each day lists its appointments first, all-day ones on top, then its todos. Times are in your own time zone (`TZ`, or else your system's), also for an Outlook meeting planned in another one. Repeating meetings, a single meeting that was moved or cancelled, and all-day items spanning several days all show up where they belong. `vt agenda garden` shows only the Garden todos, without appointments. When a calendar cannot be loaded, because you are offline or it takes longer than 5 seconds, your todos still show, with a line at the bottom saying which calendar is missing.
+
+`vt inbox --calendar` lists the appointments of the coming week and adds the ones you pick to your inbox, dated on the day of the appointment:
+
+```
+$ vt inbox --calendar
+? Which appointments should become a todo?
+> [ ] 2026-12-01  all day  Leave  (home)
+  [x] 2026-12-02  all day  Call the dentist  (home)
+  [ ] 2026-12-03  10:00-11:00  Demo  (work)
+Added to inbox: Call the dentist (due 2026-12-02)
+```
+
+An appointment that is already a todo, with the same text and date, is left out of the list, also after you checked it off or archived it, so you are never offered the same one twice.
 
 ### Dates
 
@@ -286,6 +329,7 @@ cargo fmt                     # formatting
 | `config` | `~/.config/vt/config.toml` |
 | `opener` | the command that opens a note: Obsidian or the `open_with` editor |
 | `archive` | which checked-off todos leave a note, and where they go in its archive |
+| `appointments` | download iCalendar feeds and turn them into appointments in your time zone, with `appointments/timezones` for Outlook's Windows time zones |
 | `commands/*` | one file per kind of command |
 
 Tests use temporary folders and repositories with made-up notes; they never touch your own.
