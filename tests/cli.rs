@@ -40,6 +40,7 @@ impl Sandbox {
             .current_dir(directory)
             .env("HOME", self.root.path())
             .env("XDG_CONFIG_HOME", self.path("config"))
+            .env("XDG_CACHE_HOME", self.path("cache"))
             .env("VAULT", self.path("vault"))
             .env("PATH", self.search_path())
             .stdin(Stdio::null());
@@ -179,6 +180,11 @@ fn the_agenda_shows_todays_appointments_from_a_calendar() {
         agenda.ends_with("  today    all day      Container buitenzetten  (thuis)\n"),
         "{agenda}"
     );
+    assert_eq!(
+        sandbox.vt(&["agenda", "--meetings"]),
+        agenda,
+        "the server answers once, so the second agenda comes from the cache"
+    );
 }
 
 fn with_an_unreachable_calendar(sandbox: &Sandbox) {
@@ -192,6 +198,47 @@ fn with_an_unreachable_calendar(sandbox: &Sandbox) {
     )
     .unwrap();
     sandbox.note("Inbox.md", "- [ ] Call the plumber 📅 2099-01-15\n");
+}
+
+#[test]
+fn sync_refreshes_the_calendars_for_the_agenda() {
+    let sandbox = Sandbox::new();
+    let url = serve_once(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//vt//test//EN\r\n\
+         BEGIN:VEVENT\r\nUID:1\r\nSUMMARY:Container buitenzetten\r\n\
+         DTSTART;VALUE=DATE:20200101\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\n\
+         END:VCALENDAR\r\n",
+    );
+    fs::create_dir_all(sandbox.path("config/vt")).unwrap();
+    fs::write(
+        sandbox.path("config/vt/local.toml"),
+        format!("calendar_days = 1\ncalendars = [{{ name = \"thuis\", url = \"{url}\" }}]\n"),
+    )
+    .unwrap();
+
+    assert_eq!(sandbox.vt(&["sync"]), "Refreshed calendar 'thuis'\n");
+    assert!(
+        sandbox
+            .vt(&["agenda", "-m"])
+            .contains("Container buitenzetten  (thuis)")
+    );
+}
+
+#[test]
+fn sync_fails_when_a_calendar_cannot_be_reached() {
+    let sandbox = Sandbox::new();
+    with_an_unreachable_calendar(&sandbox);
+
+    let output = sandbox.run(&["sync"]);
+
+    assert_eq!(
+        String::from_utf8(output.stdout.clone()).unwrap(),
+        "Could not refresh calendar 'werk': could not reach the server; are you offline?\n"
+    );
+    assert_eq!(
+        failed(output),
+        "vt: not every calendar could be refreshed\n"
+    );
 }
 
 #[test]

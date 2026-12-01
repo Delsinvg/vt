@@ -9,6 +9,7 @@ mod list;
 mod open;
 mod recap;
 mod relocate;
+mod sync;
 
 pub use add::add_todo;
 pub use agenda::{Showing, agenda};
@@ -20,6 +21,7 @@ pub use list::{Scope, list_todos};
 pub use open::open_todo;
 pub use recap::recap;
 pub use relocate::move_todos;
+pub use sync::sync;
 
 use std::path::Path;
 

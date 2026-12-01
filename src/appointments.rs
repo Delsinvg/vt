@@ -1,3 +1,4 @@
+mod cache;
 mod feed;
 mod timezones;
 
@@ -6,6 +7,7 @@ use std::env;
 use std::fmt;
 use std::panic;
 use std::thread;
+use std::time::SystemTime;
 
 use chrono::{DateTime, Days, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc};
 use chrono_tz::Tz;
@@ -15,6 +17,7 @@ use icalendar::{
 
 use crate::config::CalendarSource;
 use crate::dates::Period;
+pub use cache::Cache;
 use feed::DownloadError;
 
 const MOST_OCCURRENCES_PER_EVENT: u16 = 1000;
@@ -22,6 +25,7 @@ const UNTITLED: &str = "(no title)";
 const ZONE_VARIABLE: &str = "TZ";
 const ALL_DAY: &str = "all day";
 const CLOCK_FORMAT: &str = "%H:%M";
+const SAVED_FORMAT: &str = "%Y-%m-%d %H:%M";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Appointment {
@@ -116,39 +120,47 @@ pub struct Schedule {
     pub problems: Vec<String>,
 }
 
-pub fn load(sources: &[CalendarSource], period: &Period, zone: Tz) -> Schedule {
-    gather(sources, period, zone, feed::download)
+pub fn load(sources: &[CalendarSource], period: &Period, zone: Tz, cache: &Cache) -> Schedule {
+    gather(
+        sources,
+        period,
+        zone,
+        cache,
+        SystemTime::now(),
+        feed::download,
+    )
+}
+
+struct Stale {
+    saved: SystemTime,
+    reason: String,
 }
 
 fn gather(
     sources: &[CalendarSource],
     period: &Period,
     zone: Tz,
+    cache: &Cache,
+    now: SystemTime,
     download: impl Fn(&str) -> Result<String, DownloadError> + Sync,
 ) -> Schedule {
-    let download = &download;
-    let downloads: Vec<Result<String, DownloadError>> = thread::scope(|scope| {
-        let running: Vec<_> = sources
-            .iter()
-            .map(|source| scope.spawn(move || download(&source.url)))
-            .collect();
-        running
-            .into_iter()
-            .map(|handle| {
-                handle
-                    .join()
-                    .unwrap_or_else(|panicked| panic::resume_unwind(panicked))
-            })
-            .collect()
+    let fetched = for_each_calendar(sources, |source| {
+        fetch(source, period, zone, cache, now, &download)
     });
 
     let mut schedule = Schedule::default();
-    for (source, downloaded) in sources.iter().zip(downloads) {
-        let appointments = downloaded
-            .map_err(|error| error.to_string())
-            .and_then(|ics| read(&ics, period, zone).map_err(|error| error.to_string()));
-        match appointments {
-            Ok(appointments) => {
+    for (source, fetched) in sources.iter().zip(fetched) {
+        match fetched {
+            Ok((appointments, stale)) => {
+                if let Some(stale) = stale {
+                    let saved = DateTime::<Utc>::from(stale.saved).with_timezone(&zone);
+                    schedule.problems.push(format!(
+                        "Could not refresh calendar '{}': {}; showing it as of {}",
+                        source.name,
+                        stale.reason,
+                        saved.format(SAVED_FORMAT)
+                    ));
+                }
                 schedule
                     .planned
                     .extend(appointments.found.into_iter().map(|appointment| Planned {
@@ -168,6 +180,84 @@ fn gather(
         }
     }
     schedule
+}
+
+fn for_each_calendar<T: Send>(
+    sources: &[CalendarSource],
+    work: impl Fn(&CalendarSource) -> T + Sync,
+) -> Vec<T> {
+    let work = &work;
+    thread::scope(|scope| {
+        let running: Vec<_> = sources
+            .iter()
+            .map(|source| scope.spawn(move || work(source)))
+            .collect();
+        running
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|panicked| panic::resume_unwind(panicked))
+            })
+            .collect()
+    })
+}
+
+pub fn refresh(sources: &[CalendarSource], cache: &Cache) -> Vec<Result<(), String>> {
+    refresh_with(sources, cache, feed::download)
+}
+
+fn refresh_with(
+    sources: &[CalendarSource],
+    cache: &Cache,
+    download: impl Fn(&str) -> Result<String, DownloadError> + Sync,
+) -> Vec<Result<(), String>> {
+    for_each_calendar(sources, |source| {
+        let ics = download(&source.url).map_err(|error| error.to_string())?;
+        timezones::with_known_zones(&ics)
+            .parse::<Calendar>()
+            .map_err(|error| NotACalendar(error).to_string())?;
+        cache
+            .keep(source, &ics)
+            .map_err(|error| format!("could not keep it: {error}"))
+    })
+}
+
+fn fetch(
+    source: &CalendarSource,
+    period: &Period,
+    zone: Tz,
+    cache: &Cache,
+    now: SystemTime,
+    download: impl Fn(&str) -> Result<String, DownloadError>,
+) -> Result<(Appointments, Option<Stale>), String> {
+    let kept = cache.last_known(source);
+    if let Some(kept) = kept.as_ref().filter(|kept| cache.is_fresh(kept, now))
+        && let Ok(appointments) = read(&kept.ics, period, zone)
+    {
+        return Ok((appointments, None));
+    }
+
+    let reason = match download(&source.url) {
+        Ok(ics) => match read(&ics, period, zone) {
+            Ok(appointments) => {
+                cache.keep(source, &ics).ok();
+                return Ok((appointments, None));
+            }
+            Err(error) => error.to_string(),
+        },
+        Err(error) => error.to_string(),
+    };
+
+    let kept = kept.ok_or_else(|| reason.clone())?;
+    let appointments = read(&kept.ics, period, zone).map_err(|_| reason.clone())?;
+    Ok((
+        appointments,
+        Some(Stale {
+            saved: kept.saved,
+            reason,
+        }),
+    ))
 }
 
 pub fn local_zone() -> Tz {
@@ -857,15 +947,54 @@ mod tests {
         }
     }
 
+    fn offline(_url: &str) -> Result<String, DownloadError> {
+        Err(DownloadError(
+            "could not reach the server; are you offline?".to_string(),
+        ))
+    }
+
+    fn in_a_minute() -> SystemTime {
+        SystemTime::now() + std::time::Duration::from_secs(60)
+    }
+
+    fn later_than(minutes: u64) -> SystemTime {
+        SystemTime::now() + std::time::Duration::from_secs(minutes * 60 + 1)
+    }
+
+    fn gather_with(
+        sources: &[CalendarSource],
+        cache: &Cache,
+        now: SystemTime,
+        download: impl Fn(&str) -> Result<String, DownloadError> + Sync,
+    ) -> Schedule {
+        gather(
+            sources,
+            &period(day(12, 1), day(12, 1)),
+            Brussels,
+            cache,
+            now,
+            download,
+        )
+    }
+
+    fn titles(schedule: &Schedule) -> Vec<&str> {
+        schedule
+            .planned
+            .iter()
+            .map(|planned| planned.appointment.title.as_str())
+            .collect()
+    }
+
     #[test]
     fn gathers_the_appointments_of_every_calendar_with_its_name() {
-        let schedule = gather(
+        let directory = tempfile::TempDir::new().unwrap();
+        let schedule = gather_with(
             &[
                 source("werk", "https://example.com/werk.ics"),
                 source("thuis", "https://example.com/thuis.ics"),
             ],
-            &period(day(12, 1), day(12, 1)),
-            Brussels,
+            &Cache::new(directory.path().to_path_buf(), 15),
+            SystemTime::now(),
             fake_download,
         );
 
@@ -890,14 +1019,15 @@ mod tests {
 
     #[test]
     fn a_calendar_that_does_not_load_is_a_problem_not_an_error() {
-        let schedule = gather(
+        let directory = tempfile::TempDir::new().unwrap();
+        let schedule = gather_with(
             &[
                 source("weg", "https://example.com/weg.ics"),
                 source("kapot", "https://example.com/kapot.ics"),
                 source("thuis", "https://example.com/thuis.ics"),
             ],
-            &period(day(12, 1), day(12, 1)),
-            Brussels,
+            &Cache::new(directory.path().to_path_buf(), 15),
+            SystemTime::now(),
             fake_download,
         );
 
@@ -911,6 +1041,132 @@ mod tests {
                 .starts_with("Could not load calendar 'kapot': not an iCalendar file: "),
             "{}",
             schedule.problems[1]
+        );
+    }
+
+    #[test]
+    fn reads_a_fresh_cache_without_downloading() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let cache = Cache::new(directory.path().to_path_buf(), 15);
+        let thuis = [source("thuis", "https://example.com/thuis.ics")];
+        gather_with(&thuis, &cache, SystemTime::now(), fake_download);
+
+        let schedule = gather_with(&thuis, &cache, in_a_minute(), |_: &str| {
+            panic!("a fresh cache needs no download")
+        });
+
+        assert_eq!(titles(&schedule), ["Tandarts"]);
+        assert!(schedule.problems.is_empty());
+    }
+
+    #[test]
+    fn downloads_again_once_the_cache_is_older_than_its_minutes() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let cache = Cache::new(directory.path().to_path_buf(), 15);
+        let thuis = [source("thuis", "https://example.com/thuis.ics")];
+        gather_with(&thuis, &cache, SystemTime::now(), fake_download);
+
+        let schedule = gather_with(&thuis, &cache, later_than(15), |_: &str| {
+            Ok(calendar(&["UID:1
+                           SUMMARY:Tandarts verzet
+                           DTSTART:20261201T160000Z"]))
+        });
+
+        assert_eq!(titles(&schedule), ["Tandarts verzet"]);
+    }
+
+    #[test]
+    fn shows_the_last_known_calendar_when_it_cannot_be_refreshed() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let cache = Cache::new(directory.path().to_path_buf(), 15);
+        let thuis = [source("thuis", "https://example.com/thuis.ics")];
+        gather_with(&thuis, &cache, SystemTime::now(), fake_download);
+
+        let schedule = gather_with(&thuis, &cache, later_than(15), offline);
+
+        assert_eq!(titles(&schedule), ["Tandarts"]);
+        assert_eq!(schedule.problems.len(), 1);
+        assert!(
+            schedule.problems[0].starts_with(
+                "Could not refresh calendar 'thuis': could not reach the server; are you offline?; showing it as of 20"
+            ),
+            "{}",
+            schedule.problems[0]
+        );
+    }
+
+    #[test]
+    fn never_keeps_a_download_that_is_no_calendar() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let cache = Cache::new(directory.path().to_path_buf(), 15);
+        let kapot = [source("kapot", "https://example.com/kapot.ics")];
+        gather_with(&kapot, &cache, SystemTime::now(), fake_download);
+
+        let schedule = gather_with(&kapot, &cache, in_a_minute(), offline);
+
+        assert_eq!(
+            schedule.problems,
+            ["Could not load calendar 'kapot': could not reach the server; are you offline?"]
+        );
+    }
+
+    #[test]
+    fn refreshing_downloads_even_when_the_cache_is_fresh() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let cache = Cache::new(directory.path().to_path_buf(), 60);
+        let thuis = [source("thuis", "https://example.com/thuis.ics")];
+        gather_with(&thuis, &cache, SystemTime::now(), fake_download);
+
+        let refreshed = refresh_with(&thuis, &cache, |_: &str| {
+            Ok(calendar(&["UID:1
+                           SUMMARY:Tandarts verzet
+                           DTSTART:20261201T160000Z"]))
+        });
+        let schedule = gather_with(&thuis, &cache, in_a_minute(), |_: &str| {
+            panic!("a fresh cache needs no download")
+        });
+
+        assert_eq!(refreshed, [Ok(())]);
+        assert_eq!(titles(&schedule), ["Tandarts verzet"]);
+    }
+
+    #[test]
+    fn refreshing_says_per_calendar_what_went_wrong_and_keeps_the_old_one() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let cache = Cache::new(directory.path().to_path_buf(), 60);
+        let thuis = source("thuis", "https://example.com/thuis.ics");
+        gather_with(
+            std::slice::from_ref(&thuis),
+            &cache,
+            SystemTime::now(),
+            fake_download,
+        );
+
+        let refreshed = refresh_with(
+            &[
+                thuis.clone(),
+                source("kapot", "https://example.com/kapot.ics"),
+            ],
+            &cache,
+            |url: &str| match url {
+                "https://example.com/kapot.ics" => fake_download(url),
+                _ => offline(url),
+            },
+        );
+
+        assert_eq!(
+            refreshed[0],
+            Err("could not reach the server; are you offline?".to_string())
+        );
+        assert!(
+            refreshed[1]
+                .as_ref()
+                .unwrap_err()
+                .starts_with("not an iCalendar file: ")
+        );
+        assert_eq!(
+            cache.last_known(&thuis).unwrap().ics,
+            fake_download(&thuis.url).unwrap()
         );
     }
 

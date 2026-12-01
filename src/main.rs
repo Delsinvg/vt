@@ -26,7 +26,7 @@ use std::process::{self, ExitCode};
 use chrono::{Days, Local};
 use clap::Parser;
 
-use appointments::Schedule;
+use appointments::{Cache, Schedule};
 use cli::{Cli, Command};
 use commands::{Owner, Scope, Showing};
 use dates::{Calendar, Period};
@@ -73,6 +73,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         week_ends_on: settings.week_ends_on,
         month_ends_on: settings.month_ends_on,
     };
+    let calendar_cache = Cache::new(config::cache_folder(), settings.calendar_cache_minutes);
     let todos_of =
         |owner| -> io::Result<_> { Ok(commands::owned_by(vault.todos()?, layout, owner)) };
 
@@ -92,6 +93,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 settings.calendars_to_read()?,
                 &commands::days_to_pick_from(today),
                 appointments::local_zone(),
+                &calendar_cache,
             );
             commands::add_from_calendar(
                 &vault,
@@ -161,6 +163,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                     settings.calendars_to_read()?,
                     &shown_days,
                     appointments::local_zone(),
+                    &calendar_cache,
                 )
             } else {
                 Schedule::default()
@@ -174,6 +177,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 style,
                 &mut out,
             )?
+        }
+        Command::Sync => {
+            let sources = settings.calendars_to_read()?;
+            let refreshed = appointments::refresh(sources, &calendar_cache);
+            commands::sync(sources, &refreshed, &mut out)?
         }
         Command::Archive => {
             commands::archive(&vault, today, settings.archive_after_days, &mut out)?

@@ -87,6 +87,7 @@ calendars = [                      # calendars vt agenda --meetings and vt inbox
   { name = "home", url = "webcal://p01-caldav.icloud.com/published/2/…" },
 ]
 calendar_days = 2                  # how many days of appointments vt agenda --meetings shows, starting today
+calendar_cache_minutes = 60        # how long vt reuses a downloaded calendar; vt sync refreshes now
 hook_instruction = "..."           # what Claude Code does with the project note
 ```
 
@@ -156,6 +157,7 @@ The optional `repos:` list links the note to one or more git repositories. Insid
 | `vt tick [search]` | Check off a todo; without a search term you pick from a list. A repeating todo comes back with its next date |
 | `vt due [search] [@date]` | Set, change or clear (`@none`) a due date or repetition; asks for the date when you leave it out |
 | `vt move [search] [+project]` | Move a todo, with its details, into a project |
+| `vt sync` | Download your calendars again now, instead of waiting for `calendar_cache_minutes` |
 | `vt archive` | Move todos checked off more than `archive_after_days` ago, with their details, to `<note> archive.md` next to their note |
 | `vt open [search]` | Open the note of a todo in Obsidian at its heading, or in your editor at its line (`open_with`) |
 | `vt hook` | Print the project note for a Claude Code `SessionStart` hook |
@@ -249,6 +251,8 @@ $ vt agenda -mt
 | `vt agenda` | your todos, as always; your calendars are not read |
 | `vt agenda -m`, `vt agenda --meetings` | the appointments of the coming `calendar_days` |
 | `vt agenda -mt`, `vt agenda --meetings --todos` | both, each day its appointments first, all-day ones on top, then its todos |
+
+`vt` keeps each calendar it downloaded for `calendar_cache_minutes` (60 by default) in `~/Library/Caches/vt` (`~/.cache/vt` on Linux), readable only by you, because some servers take seconds to answer. Offline, it shows the last one it kept and says from when. `vt sync` downloads them all again right away.
 
 Times are in your own time zone (`TZ`, or else your system's), also for an Outlook meeting planned in another one. Repeating meetings, a single meeting that was moved or cancelled, and all-day items spanning several days all show up where they belong. `vt agenda garden -mt` narrows the todos down to Garden; the appointments stay. When a calendar cannot be loaded, because you are offline or it takes longer than 5 seconds, your todos still show, with a line at the bottom saying which calendar is missing.
 

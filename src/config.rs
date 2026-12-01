@@ -20,6 +20,7 @@ const HOME_PREFIX: &str = "~/";
 const LAST_DAY: &str = "last";
 const DEFAULT_ARCHIVE_AFTER_DAYS: u32 = 30;
 const DEFAULT_CALENDAR_DAYS: u32 = 2;
+const DEFAULT_CALENDAR_CACHE_MINUTES: u32 = 60;
 const WEBCAL_SCHEME: &str = "webcal://";
 const HTTPS_SCHEME: &str = "https://";
 const HTTP_SCHEME: &str = "http://";
@@ -43,6 +44,7 @@ pub struct Settings {
     pub archive_after_days: u32,
     pub calendars: Vec<CalendarSource>,
     pub calendar_days: u32,
+    pub calendar_cache_minutes: u32,
     pub hook_instruction: Option<String>,
     pub source: PathBuf,
     pub local_source: PathBuf,
@@ -105,6 +107,7 @@ struct ConfigFile {
     archive_after_days: Option<i64>,
     calendars: Option<Vec<CalendarEntry>>,
     calendar_days: Option<i64>,
+    calendar_cache_minutes: Option<i64>,
     hook_instruction: Option<String>,
 }
 
@@ -129,6 +132,7 @@ impl ConfigFile {
             archive_after_days: local.archive_after_days.or(self.archive_after_days),
             calendars: local.calendars.or(self.calendars),
             calendar_days: local.calendar_days.or(self.calendar_days),
+            calendar_cache_minutes: local.calendar_cache_minutes.or(self.calendar_cache_minutes),
             hook_instruction: local.hook_instruction.or(self.hook_instruction),
         }
     }
@@ -209,6 +213,27 @@ pub fn home() -> PathBuf {
 pub fn load() -> Result<Settings, ConfigError> {
     let home = home();
     load_from(&config_path(&home), env::var_os(VAULT_VARIABLE), &home)
+}
+
+pub fn cache_folder() -> PathBuf {
+    cache_folder_from(
+        env::var_os("XDG_CACHE_HOME"),
+        &home(),
+        cfg!(target_os = "macos"),
+    )
+}
+
+fn cache_folder_from(variable: Option<OsString>, home: &Path, on_a_mac: bool) -> PathBuf {
+    let system_default = if on_a_mac {
+        home.join("Library/Caches")
+    } else {
+        home.join(".cache")
+    };
+    variable
+        .filter(|folder| !folder.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or(system_default)
+        .join("vt")
 }
 
 fn config_path(home: &Path) -> PathBuf {
@@ -303,6 +328,15 @@ fn load_from(
             })?,
         None => DEFAULT_CALENDAR_DAYS,
     };
+    let calendar_cache_minutes = match file.calendar_cache_minutes {
+        Some(minutes) => u32::try_from(minutes).map_err(|_| {
+            sources.invalid(
+                "calendar_cache_minutes",
+                format!("'{minutes}' is not a number of minutes; use 0 or more"),
+            )
+        })?,
+        None => DEFAULT_CALENDAR_CACHE_MINUTES,
+    };
     let ignored = file
         .ignore
         .unwrap_or_default()
@@ -324,6 +358,7 @@ fn load_from(
         archive_after_days,
         calendars,
         calendar_days,
+        calendar_cache_minutes,
         hook_instruction: file.hook_instruction,
         source: sources.shared,
         local_source: sources.local,
@@ -684,6 +719,50 @@ mod tests {
 
         assert!(error.contains("local.toml"), "{error}");
         assert!(error.contains("unknown field `calenders`"), "{error}");
+    }
+
+    #[test]
+    fn keeps_a_calendar_for_an_hour_unless_configured() {
+        assert_eq!(load_with(None, None).unwrap().calendar_cache_minutes, 60);
+        assert_eq!(
+            load_with(Some("calendar_cache_minutes = 0\n"), None)
+                .unwrap()
+                .calendar_cache_minutes,
+            0
+        );
+    }
+
+    #[test]
+    fn a_negative_number_of_cache_minutes_is_an_error() {
+        let error = load_with(Some("calendar_cache_minutes = -5\n"), None).unwrap_err();
+
+        assert!(
+            error.ends_with(
+                "calendar_cache_minutes: '-5' is not a number of minutes; use 0 or more"
+            )
+        );
+    }
+
+    #[test]
+    fn caches_where_the_system_expects_it_unless_xdg_says_otherwise() {
+        let home = Path::new(HOME);
+
+        assert_eq!(
+            cache_folder_from(None, home, true),
+            PathBuf::from("/home/someone/Library/Caches/vt")
+        );
+        assert_eq!(
+            cache_folder_from(None, home, false),
+            PathBuf::from("/home/someone/.cache/vt")
+        );
+        assert_eq!(
+            cache_folder_from(Some(OsString::from("/tmp/cache")), home, true),
+            PathBuf::from("/tmp/cache/vt")
+        );
+        assert_eq!(
+            cache_folder_from(Some(OsString::new()), home, false),
+            PathBuf::from("/home/someone/.cache/vt")
+        );
     }
 
     #[test]
