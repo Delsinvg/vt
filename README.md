@@ -90,6 +90,8 @@ calendar_days = 2                  # how many days of appointments vt agenda --m
 hook_instruction = "..."           # what Claude Code does with the project note
 ```
 
+Settings in `~/.config/vt/local.toml` win over the ones in `config.toml`, one by one. Keep `config.toml` in your dotfiles and put what belongs to this machine only, such as the links to your calendars, in `local.toml`, outside them.
+
 The `VAULT` environment variable overrides `vault`, which is handy for a quick test: `VAULT=~/test-notes vt todo`. Folders starting with a dot, such as `.obsidian` and `.trash`, are always skipped.
 
 `vt open` opens a note in Obsidian, at the heading the todo sits under. With `open_with` it runs your editor instead, at the todo's line: `{file}` becomes the note and `{line}` the line number, for example `"nvim +{line} {file}"`, `"zed {file}:{line}"` or `"code --goto {file}:{line}"`. The command runs without a shell, so a note with spaces in its name stays one argument.
@@ -232,7 +234,7 @@ Give `vt` the iCalendar (`.ics`) link of each calendar under `calendars` in the 
 | iCloud | Calendar on a Mac: right-click the calendar, Share Calendar, tick Public Calendar and copy the `webcal://` link |
 | Google | Settings, the calendar under *Settings for my calendars*, Integrate calendar, *Secret address in iCal format* |
 
-Anyone with such a link can read that calendar, so keep it in `~/.config/vt/config.toml` and not in your vault, which you may sync or share. `vt` never prints the link, not even when a calendar fails to load.
+Anyone with such a link can read that calendar, so put `calendars` in `~/.config/vt/local.toml`, not in your vault or dotfiles.
 
 ```
 $ vt agenda -mt

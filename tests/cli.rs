@@ -184,7 +184,7 @@ fn the_agenda_shows_todays_appointments_from_a_calendar() {
 fn with_an_unreachable_calendar(sandbox: &Sandbox) {
     fs::create_dir_all(sandbox.path("config/vt")).unwrap();
     fs::write(
-        sandbox.path("config/vt/config.toml"),
+        sandbox.path("config/vt/local.toml"),
         format!(
             "calendars = [{{ name = \"werk\", url = \"{}\" }}]\n",
             closed_address()

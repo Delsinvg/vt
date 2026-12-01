@@ -23,6 +23,7 @@ const DEFAULT_CALENDAR_DAYS: u32 = 2;
 const WEBCAL_SCHEME: &str = "webcal://";
 const HTTPS_SCHEME: &str = "https://";
 const HTTP_SCHEME: &str = "http://";
+const LOCAL_FILE: &str = "local.toml";
 
 #[derive(Debug)]
 pub struct Layout {
@@ -44,6 +45,7 @@ pub struct Settings {
     pub calendar_days: u32,
     pub hook_instruction: Option<String>,
     pub source: PathBuf,
+    pub local_source: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,7 +70,7 @@ impl Settings {
         if self.calendars.is_empty() {
             return Err(io::Error::other(format!(
                 "no calendars configured. Add calendars = [{{ name = \"work\", url = \"https://…/calendar.ics\" }}] to {}",
-                self.source.display()
+                self.local_source.display()
             )));
         }
         Ok(&self.calendars)
@@ -111,6 +113,48 @@ struct ConfigFile {
 struct CalendarEntry {
     name: String,
     url: String,
+}
+
+impl ConfigFile {
+    fn overruled_by(self, local: Self) -> Self {
+        Self {
+            vault: local.vault.or(self.vault),
+            inbox: local.inbox.or(self.inbox),
+            section: local.section.or(self.section),
+            agent_section: local.agent_section.or(self.agent_section),
+            ignore: local.ignore.or(self.ignore),
+            week_ends_on: local.week_ends_on.or(self.week_ends_on),
+            month_ends_on: local.month_ends_on.or(self.month_ends_on),
+            open_with: local.open_with.or(self.open_with),
+            archive_after_days: local.archive_after_days.or(self.archive_after_days),
+            calendars: local.calendars.or(self.calendars),
+            calendar_days: local.calendar_days.or(self.calendar_days),
+            hook_instruction: local.hook_instruction.or(self.hook_instruction),
+        }
+    }
+}
+
+struct Sources {
+    shared: PathBuf,
+    local: PathBuf,
+    local_keys: Vec<String>,
+}
+
+impl Sources {
+    fn of(&self, key: &str) -> &Path {
+        if self.local_keys.iter().any(|local_key| local_key == key) {
+            &self.local
+        } else {
+            &self.shared
+        }
+    }
+
+    fn invalid(&self, key: &str, reason: String) -> ConfigError {
+        ConfigError {
+            path: self.of(key).to_path_buf(),
+            reason: format!("{key}: {reason}"),
+        }
+    }
 }
 
 impl CalendarEntry {
@@ -179,7 +223,15 @@ fn load_from(
     vault_variable: Option<OsString>,
     home: &Path,
 ) -> Result<Settings, ConfigError> {
-    let file = read_config(path)?;
+    let local_path = path.with_file_name(LOCAL_FILE);
+    let (shared, _) = read_config(path)?;
+    let (local, local_keys) = read_config(&local_path)?;
+    let file = shared.overruled_by(local);
+    let sources = Sources {
+        shared: path.to_path_buf(),
+        local: local_path,
+        local_keys,
+    };
 
     let vault = vault_variable
         .map(PathBuf::from)
@@ -189,34 +241,37 @@ fn load_from(
         .agent_section
         .unwrap_or_else(|| DEFAULT_AGENT_SECTION.to_string());
     let week_ends_on = match file.week_ends_on {
-        Some(day) => weekday_named(&day).ok_or_else(|| ConfigError {
-            path: path.to_path_buf(),
-            reason: format!("week_ends_on: '{day}' is not a day of the week"),
+        Some(day) => weekday_named(&day).ok_or_else(|| {
+            sources.invalid("week_ends_on", format!("'{day}' is not a day of the week"))
         })?,
         None => DEFAULT_WEEK_END,
     };
     let month_ends_on = match file.month_ends_on {
-        Some(end) => end.day_of_month().ok_or_else(|| ConfigError {
-            path: path.to_path_buf(),
-            reason: format!(
-                "month_ends_on: '{end}' is not a day of the month; use 1 to 31 or \"{LAST_DAY}\""
-            ),
+        Some(end) => end.day_of_month().ok_or_else(|| {
+            sources.invalid(
+                "month_ends_on",
+                format!("'{end}' is not a day of the month; use 1 to 31 or \"{LAST_DAY}\""),
+            )
         })?,
         None => DEFAULT_MONTH_END,
     };
     let opener = match file.open_with {
-        Some(template) => Opener::from_template(&template).ok_or_else(|| ConfigError {
-            path: path.to_path_buf(),
-            reason: format!(
-                "open_with: '{template}' does not say where the note goes; add {FILE_PLACEHOLDER}, e.g. \"nvim +{LINE_PLACEHOLDER} {FILE_PLACEHOLDER}\""
-            ),
+        Some(template) => Opener::from_template(&template).ok_or_else(|| {
+            sources.invalid(
+                "open_with",
+                format!(
+                    "'{template}' does not say where the note goes; add {FILE_PLACEHOLDER}, e.g. \"nvim +{LINE_PLACEHOLDER} {FILE_PLACEHOLDER}\""
+                ),
+            )
         })?,
         None => Opener::Obsidian,
     };
     let archive_after_days = match file.archive_after_days {
-        Some(days) => u32::try_from(days).map_err(|_| ConfigError {
-            path: path.to_path_buf(),
-            reason: format!("archive_after_days: '{days}' is not a number of days; use 0 or more"),
+        Some(days) => u32::try_from(days).map_err(|_| {
+            sources.invalid(
+                "archive_after_days",
+                format!("'{days}' is not a number of days; use 0 or more"),
+            )
         })?,
         None => DEFAULT_ARCHIVE_AFTER_DAYS,
     };
@@ -226,11 +281,13 @@ fn load_from(
         .into_iter()
         .map(|entry| {
             let name = entry.name.clone();
-            entry.source().ok_or_else(|| ConfigError {
-                path: path.to_path_buf(),
-                reason: format!(
-                    "calendars: the url of '{name}' is not a web address; use the https:// or webcal:// link your calendar shares"
-                ),
+            entry.source().ok_or_else(|| {
+                sources.invalid(
+                    "calendars",
+                    format!(
+                        "the url of '{name}' is not a web address; use the https:// or webcal:// link your calendar shares"
+                    ),
+                )
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -238,9 +295,11 @@ fn load_from(
         Some(days) => u32::try_from(days)
             .ok()
             .filter(|days| *days > 0)
-            .ok_or_else(|| ConfigError {
-                path: path.to_path_buf(),
-                reason: format!("calendar_days: '{days}' is not a number of days; use 1 or more"),
+            .ok_or_else(|| {
+                sources.invalid(
+                    "calendar_days",
+                    format!("'{days}' is not a number of days; use 1 or more"),
+                )
             })?,
         None => DEFAULT_CALENDAR_DAYS,
     };
@@ -266,23 +325,32 @@ fn load_from(
         calendars,
         calendar_days,
         hook_instruction: file.hook_instruction,
-        source: path.to_path_buf(),
+        source: sources.shared,
+        local_source: sources.local,
     })
 }
 
-fn read_config(path: &Path) -> Result<ConfigFile, ConfigError> {
+fn read_config(path: &Path) -> Result<(ConfigFile, Vec<String>), ConfigError> {
     let failure = |reason: String| ConfigError {
         path: path.to_path_buf(),
         reason,
     };
 
-    match fs::read_to_string(path) {
-        Ok(content) => {
-            toml::from_str(&content).map_err(|error| failure(error.message().to_string()))
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok((ConfigFile::default(), Vec::new()));
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(ConfigFile::default()),
-        Err(error) => Err(failure(error.to_string())),
-    }
+        Err(error) => return Err(failure(error.to_string())),
+    };
+    let file: ConfigFile =
+        toml::from_str(&content).map_err(|error| failure(error.message().to_string()))?;
+    let keys = toml::from_str::<toml::Table>(&content)
+        .map_err(|error| failure(error.message().to_string()))?
+        .keys()
+        .cloned()
+        .collect();
+    Ok((file, keys))
 }
 
 fn expand_home(path: &str, home: &Path) -> PathBuf {
@@ -298,6 +366,14 @@ mod tests {
     use tempfile::TempDir;
 
     const HOME: &str = "/home/someone";
+
+    fn load_with_local(shared: &str, local: &str) -> Result<Settings, String> {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, shared).unwrap();
+        fs::write(directory.path().join("local.toml"), local).unwrap();
+        load_from(&path, None, Path::new(HOME)).map_err(|error| error.to_string())
+    }
 
     fn load_with(content: Option<&str>, vault_variable: Option<&str>) -> Result<Settings, String> {
         let directory = TempDir::new().unwrap();
@@ -505,7 +581,7 @@ mod tests {
             error
                 .starts_with("no calendars configured. Add calendars = [{ name = \"work\", url = ")
         );
-        assert!(error.contains("config.toml"));
+        assert!(error.ends_with("local.toml"), "{error}");
     }
 
     #[test]
@@ -565,6 +641,49 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn a_local_setting_wins_over_the_shared_one() {
+        let settings = load_with_local(
+            "vault = \"~/notes\"\ncalendar_days = 7\n",
+            "calendar_days = 3\ncalendars = [{ name = \"werk\", url = \"https://calendar.example.com/werk.ics\" }]\n",
+        )
+        .unwrap();
+
+        assert_eq!(settings.vault, Some(PathBuf::from("/home/someone/notes")));
+        assert_eq!(settings.calendar_days, 3);
+        assert_eq!(settings.calendars[0].name, "werk");
+    }
+
+    #[test]
+    fn a_mistake_in_the_local_file_names_the_local_file() {
+        let error = load_with_local("calendar_days = 7\n", "calendar_days = 0\n").unwrap_err();
+
+        assert!(
+            error
+                .ends_with("local.toml: calendar_days: '0' is not a number of days; use 1 or more"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_mistake_in_the_shared_file_names_the_shared_file() {
+        let error =
+            load_with_local("week_ends_on = \"someday\"\n", "calendar_days = 3\n").unwrap_err();
+
+        assert!(
+            error.ends_with("config.toml: week_ends_on: 'someday' is not a day of the week"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_setting_in_the_local_file_is_an_error() {
+        let error = load_with_local("", "calenders = []\n").unwrap_err();
+
+        assert!(error.contains("local.toml"), "{error}");
+        assert!(error.contains("unknown field `calenders`"), "{error}");
     }
 
     #[test]
