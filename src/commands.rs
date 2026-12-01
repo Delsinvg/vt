@@ -11,7 +11,7 @@ mod recap;
 mod relocate;
 
 pub use add::add_todo;
-pub use agenda::agenda;
+pub use agenda::{Showing, agenda};
 pub use archive::archive;
 pub use change::{set_due, split_date, tick};
 pub use from_calendar::{add_from_calendar, days_to_pick_from};

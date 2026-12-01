@@ -63,6 +63,18 @@ impl Settings {
     }
 }
 
+impl Settings {
+    pub fn calendars_to_read(&self) -> io::Result<&[CalendarSource]> {
+        if self.calendars.is_empty() {
+            return Err(io::Error::other(format!(
+                "no calendars configured. Add calendars = [{{ name = \"work\", url = \"https://…/calendar.ics\" }}] to {}",
+                self.source.display()
+            )));
+        }
+        Ok(&self.calendars)
+    }
+}
+
 #[derive(Debug)]
 pub struct ConfigError {
     path: PathBuf,
@@ -479,6 +491,21 @@ mod tests {
     #[test]
     fn has_no_calendars_unless_configured() {
         assert!(load_with(None, None).unwrap().calendars.is_empty());
+    }
+
+    #[test]
+    fn asking_for_calendars_without_any_explains_how_to_add_them() {
+        let error = load_with(None, None)
+            .unwrap()
+            .calendars_to_read()
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            error
+                .starts_with("no calendars configured. Add calendars = [{ name = \"work\", url = ")
+        );
+        assert!(error.contains("config.toml"));
     }
 
     #[test]

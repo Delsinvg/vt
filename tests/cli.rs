@@ -172,7 +172,7 @@ fn the_agenda_shows_todays_appointments_from_a_calendar() {
     )
     .unwrap();
 
-    let agenda = sandbox.vt(&["agenda"]);
+    let agenda = sandbox.vt(&["agenda", "--meetings"]);
 
     assert_eq!(agenda.lines().count(), 1, "{agenda}");
     assert!(
@@ -181,9 +181,7 @@ fn the_agenda_shows_todays_appointments_from_a_calendar() {
     );
 }
 
-#[test]
-fn the_agenda_still_shows_todos_when_a_calendar_cannot_be_reached() {
-    let sandbox = Sandbox::new();
+fn with_an_unreachable_calendar(sandbox: &Sandbox) {
     fs::create_dir_all(sandbox.path("config/vt")).unwrap();
     fs::write(
         sandbox.path("config/vt/config.toml"),
@@ -194,11 +192,49 @@ fn the_agenda_still_shows_todos_when_a_calendar_cannot_be_reached() {
     )
     .unwrap();
     sandbox.note("Inbox.md", "- [ ] Call the plumber 📅 2099-01-15\n");
+}
+
+#[test]
+fn the_agenda_leaves_the_calendars_alone_unless_asked() {
+    let sandbox = Sandbox::new();
+    with_an_unreachable_calendar(&sandbox);
 
     assert_eq!(
         sandbox.vt(&["agenda"]),
-        "2099-01-15           Call the plumber  (Inbox)\n\
-         Could not load calendar 'werk': could not reach the server; are you offline?\n"
+        "2099-01-15           Call the plumber  (Inbox)\n"
+    );
+}
+
+#[test]
+fn the_agenda_shows_meetings_and_todos_together_with_short_or_long_flags() {
+    let sandbox = Sandbox::new();
+    with_an_unreachable_calendar(&sandbox);
+
+    for flags in [
+        &["-mt"][..],
+        &["-m", "-t"],
+        &["--meetings", "--todos"],
+        &["--todos", "-m"],
+    ] {
+        let mut arguments = vec!["agenda"];
+        arguments.extend_from_slice(flags);
+
+        assert_eq!(
+            sandbox.vt(&arguments),
+            "2099-01-15           Call the plumber  (Inbox)\n\
+             Could not load calendar 'werk': could not reach the server; are you offline?\n",
+            "{flags:?}"
+        );
+    }
+}
+
+#[test]
+fn asking_for_meetings_without_calendars_explains_how_to_add_them() {
+    let sandbox = Sandbox::new();
+
+    assert!(
+        failed(sandbox.run(&["agenda", "-m"]))
+            .starts_with("vt: no calendars configured. Add calendars = ")
     );
 }
 

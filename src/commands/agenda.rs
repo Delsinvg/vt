@@ -11,8 +11,54 @@ use crate::vault::VaultTodo;
 
 const OVERDUE: &str = "overdue";
 const TODAY: &str = "today";
+const NO_TODOS: &str = "No open todos with a due date";
 const LABEL_WIDTH: usize = 7;
 const TIME_WIDTH: usize = 11;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Showing {
+    Todos,
+    Meetings,
+    Both,
+}
+
+impl Showing {
+    pub fn from_flags(meetings: bool, todos: bool) -> Self {
+        match (meetings, todos) {
+            (true, true) => Self::Both,
+            (true, false) => Self::Meetings,
+            (false, _) => Self::Todos,
+        }
+    }
+
+    pub fn meetings(self) -> bool {
+        self != Self::Todos
+    }
+
+    fn todos(self) -> bool {
+        self != Self::Meetings
+    }
+
+    fn nothing(self, shown_days: &Period) -> String {
+        let no_appointments = format!(
+            "no appointments from {} to {}",
+            shown_days.from, shown_days.until
+        );
+        match self {
+            Self::Todos => NO_TODOS.to_string(),
+            Self::Meetings => capitalized(&no_appointments),
+            Self::Both => format!("{NO_TODOS} and {no_appointments}"),
+        }
+    }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut characters = text.chars();
+    characters
+        .next()
+        .map(|first| first.to_uppercase().chain(characters).collect())
+        .unwrap_or_default()
+}
 
 enum Entry<'a> {
     Appointment(&'a Planned),
@@ -44,15 +90,25 @@ pub fn agenda(
     schedule: &Schedule,
     shown_days: &Period,
     project: Option<&str>,
-    today: NaiveDate,
+    showing: Showing,
     style: Style,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    let mut entries: Vec<(NaiveDate, Entry)> = in_notes_matching(open_todos(todos), project)
-        .into_iter()
-        .filter_map(|found| found.todo.due.map(|due| (due, Entry::Todo(found))))
-        .collect();
-    for planned in &schedule.planned {
+    let today = shown_days.from;
+    let mut entries: Vec<(NaiveDate, Entry)> = Vec::new();
+    if showing.todos() {
+        entries.extend(
+            in_notes_matching(open_todos(todos), project)
+                .into_iter()
+                .filter_map(|found| found.todo.due.map(|due| (due, Entry::Todo(found)))),
+        );
+    }
+    let planned = if showing.meetings() {
+        schedule.planned.as_slice()
+    } else {
+        &[]
+    };
+    for planned in planned {
         entries.extend(
             shown_days
                 .from
@@ -69,7 +125,7 @@ pub fn agenda(
     });
 
     if entries.is_empty() {
-        writeln!(out, "No open todos with a due date")?;
+        writeln!(out, "{}", showing.nothing(shown_days))?;
     }
     for (day, entry) in entries {
         let date = day.to_string();
@@ -168,17 +224,22 @@ mod tests {
     }
 
     fn render(todos: &[VaultTodo], project: Option<&str>) -> String {
-        render_with(todos, &Schedule::default(), project)
+        render_with(todos, &Schedule::default(), project, Showing::Todos)
     }
 
-    fn render_with(todos: &[VaultTodo], schedule: &Schedule, project: Option<&str>) -> String {
+    fn render_with(
+        todos: &[VaultTodo],
+        schedule: &Schedule,
+        project: Option<&str>,
+        showing: Showing,
+    ) -> String {
         let mut out = Vec::new();
         agenda(
             todos,
             schedule,
             &friday_and_saturday(),
             project,
-            friday(),
+            showing,
             PLAIN,
             &mut out,
         )
@@ -247,7 +308,7 @@ mod tests {
         };
 
         assert_eq!(
-            render_with(&sample(), &schedule, None),
+            render_with(&sample(), &schedule, None, Showing::Both),
             "2026-11-18  overdue  Fix the tap  (Kitchen)\n\
              2026-11-20  today    all day      Verlof  (thuis)\n\
              2026-11-20  today    08:00        Bakker  (thuis)\n\
@@ -274,7 +335,7 @@ mod tests {
         };
 
         assert_eq!(
-            render_with(&[], &schedule, None),
+            render_with(&[], &schedule, None, Showing::Both),
             "2026-11-20  today    22:00-02:00  Migratie  (werk)\n\
              2026-11-21           22:00-02:00  Migratie  (werk)\n"
         );
@@ -290,9 +351,54 @@ mod tests {
         };
 
         assert_eq!(
-            render_with(&sample(), &schedule, Some("garden")),
+            render_with(&sample(), &schedule, Some("garden"), Showing::Both),
             "2026-11-27           Water the plants  🔁 every 3 days  (Garden)\n\
              Could not load calendar 'werk': no answer within 5 seconds\n"
         );
+    }
+
+    fn busy_friday() -> Schedule {
+        Schedule {
+            planned: vec![planned("werk", "Stand-up", timed(20, (9, 30), (9, 45)))],
+            problems: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn shows_only_the_todos_unless_meetings_are_asked_for() {
+        assert_eq!(
+            render_with(&sample(), &busy_friday(), Some("kitchen"), Showing::Todos),
+            "2026-11-18  overdue  Fix the tap  (Kitchen)\n"
+        );
+    }
+
+    #[test]
+    fn shows_only_the_meetings_when_asked_for_them_alone() {
+        assert_eq!(
+            render_with(&sample(), &busy_friday(), None, Showing::Meetings),
+            "2026-11-20  today    09:30-09:45  Stand-up  (werk)\n"
+        );
+    }
+
+    #[test]
+    fn says_what_it_looked_for_when_there_is_nothing() {
+        let empty = Schedule::default();
+
+        assert_eq!(
+            render_with(&[], &empty, None, Showing::Meetings),
+            "No appointments from 2026-11-20 to 2026-11-21\n"
+        );
+        assert_eq!(
+            render_with(&[], &empty, None, Showing::Both),
+            "No open todos with a due date and no appointments from 2026-11-20 to 2026-11-21\n"
+        );
+    }
+
+    #[test]
+    fn the_flags_choose_what_to_show() {
+        assert_eq!(Showing::from_flags(false, false), Showing::Todos);
+        assert_eq!(Showing::from_flags(false, true), Showing::Todos);
+        assert_eq!(Showing::from_flags(true, false), Showing::Meetings);
+        assert_eq!(Showing::from_flags(true, true), Showing::Both);
     }
 }

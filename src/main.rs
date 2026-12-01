@@ -28,7 +28,7 @@ use clap::Parser;
 
 use appointments::Schedule;
 use cli::{Cli, Command};
-use commands::{Owner, Scope};
+use commands::{Owner, Scope, Showing};
 use dates::{Calendar, Period};
 use output::Style;
 use picker::TerminalPrompt;
@@ -58,8 +58,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     }
 
     let settings = config::load()?;
-    let vault = Vault::new(settings.vault_root()?).ignoring(settings.ignored);
-    let layout = settings.layout;
+    let vault = Vault::new(settings.vault_root()?).ignoring(settings.ignored.clone());
+    let layout = &settings.layout;
     let mut out = io::stdout().lock();
     let style = Style {
         terminal: out.is_terminal(),
@@ -74,7 +74,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         month_ends_on: settings.month_ends_on,
     };
     let todos_of =
-        |owner| -> io::Result<_> { Ok(commands::owned_by(vault.todos()?, &layout, owner)) };
+        |owner| -> io::Result<_> { Ok(commands::owned_by(vault.todos()?, layout, owner)) };
 
     match cli.command {
         Command::Hook => {}
@@ -89,7 +89,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         }
         Command::Inbox { calendar: true, .. } => {
             let schedule = appointments::load(
-                &settings.calendars,
+                settings.calendars_to_read()?,
                 &commands::days_to_pick_from(today),
                 appointments::local_zone(),
             );
@@ -107,13 +107,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             commands::list_todos(&todos_of(Owner::Me)?, &scope, today, style, &mut out)?
         }
         Command::Inbox { words, .. } => {
-            commands::add_todo(&vault, &layout, &words, &calendar, &mut prompt, &mut out)?
+            commands::add_todo(&vault, layout, &words, &calendar, &mut prompt, &mut out)?
         }
         Command::Move { words } => commands::move_todos(
             &vault,
             &todos_of(Owner::Me)?,
             &words,
-            &layout,
+            layout,
             &mut prompt,
             &mut out,
         )?,
@@ -146,23 +146,31 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 &mut out,
             )?
         }
-        Command::Agenda { project } => {
+        Command::Agenda {
+            project,
+            meetings,
+            todos,
+        } => {
+            let showing = Showing::from_flags(meetings, todos);
             let shown_days = Period {
                 from: today,
                 until: today + Days::new(u64::from(settings.calendar_days - 1)),
             };
-            let schedule = match project {
-                Some(_) => Schedule::default(),
-                None => {
-                    appointments::load(&settings.calendars, &shown_days, appointments::local_zone())
-                }
+            let schedule = if showing.meetings() {
+                appointments::load(
+                    settings.calendars_to_read()?,
+                    &shown_days,
+                    appointments::local_zone(),
+                )
+            } else {
+                Schedule::default()
             };
             commands::agenda(
                 &todos_of(Owner::Me)?,
                 &schedule,
                 &shown_days,
                 project.as_deref(),
-                today,
+                showing,
                 style,
                 &mut out,
             )?

@@ -39,12 +39,24 @@ pub enum Command {
     },
 
     #[command(
-        about = "Show every open todo with a due date, earliest first, and the appointments in your calendars",
-        after_help = "Examples:\n  vt agenda\n  vt agenda garden"
+        about = "Show every open todo with a due date, earliest first; --meetings for your calendars",
+        after_help = "Examples:\n  vt agenda          your todos\n  vt agenda garden   the todos of notes matching 'garden'\n  vt agenda -m       the appointments in your calendars\n  vt agenda -mt      appointments and todos together"
     )]
     Agenda {
-        #[arg(help = "Only notes whose path matches this (typos allowed)")]
+        #[arg(help = "Only todos of notes whose path matches this (typos allowed)")]
         project: Option<String>,
+        #[arg(
+            short,
+            long,
+            help = "Show the appointments in your calendars for the coming calendar_days"
+        )]
+        meetings: bool,
+        #[arg(
+            short,
+            long,
+            help = "Show your todos too; this is what vt agenda shows without --meetings"
+        )]
+        todos: bool,
     },
 
     #[command(
