@@ -1,3 +1,4 @@
+mod appointments;
 mod archive;
 mod cli;
 mod commands;

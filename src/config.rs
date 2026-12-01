@@ -19,6 +19,10 @@ const VAULT_VARIABLE: &str = "VAULT";
 const HOME_PREFIX: &str = "~/";
 const LAST_DAY: &str = "last";
 const DEFAULT_ARCHIVE_AFTER_DAYS: u32 = 30;
+const DEFAULT_CALENDAR_DAYS: u32 = 2;
+const WEBCAL_SCHEME: &str = "webcal://";
+const HTTPS_SCHEME: &str = "https://";
+const HTTP_SCHEME: &str = "http://";
 
 #[derive(Debug)]
 pub struct Layout {
@@ -36,8 +40,16 @@ pub struct Settings {
     pub month_ends_on: DayOfMonth,
     pub opener: Opener,
     pub archive_after_days: u32,
+    pub calendars: Vec<CalendarSource>,
+    pub calendar_days: u32,
     pub hook_instruction: Option<String>,
     pub source: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CalendarSource {
+    pub name: String,
+    pub url: String,
 }
 
 impl Settings {
@@ -77,7 +89,32 @@ struct ConfigFile {
     month_ends_on: Option<MonthEnd>,
     open_with: Option<String>,
     archive_after_days: Option<i64>,
+    calendars: Option<Vec<CalendarEntry>>,
+    calendar_days: Option<i64>,
     hook_instruction: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CalendarEntry {
+    name: String,
+    url: String,
+}
+
+impl CalendarEntry {
+    fn source(self) -> Option<CalendarSource> {
+        let url = match self.url.strip_prefix(WEBCAL_SCHEME) {
+            Some(rest) => format!("{HTTPS_SCHEME}{rest}"),
+            None if self.url.starts_with(HTTPS_SCHEME) || self.url.starts_with(HTTP_SCHEME) => {
+                self.url
+            }
+            None => return None,
+        };
+        Some(CalendarSource {
+            name: self.name,
+            url,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -171,6 +208,30 @@ fn load_from(
         })?,
         None => DEFAULT_ARCHIVE_AFTER_DAYS,
     };
+    let calendars = file
+        .calendars
+        .unwrap_or_default()
+        .into_iter()
+        .map(|entry| {
+            let name = entry.name.clone();
+            entry.source().ok_or_else(|| ConfigError {
+                path: path.to_path_buf(),
+                reason: format!(
+                    "calendars: the url of '{name}' is not a web address; use the https:// or webcal:// link your calendar shares"
+                ),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let calendar_days = match file.calendar_days {
+        Some(days) => u32::try_from(days)
+            .ok()
+            .filter(|days| *days > 0)
+            .ok_or_else(|| ConfigError {
+                path: path.to_path_buf(),
+                reason: format!("calendar_days: '{days}' is not a number of days; use 1 or more"),
+            })?,
+        None => DEFAULT_CALENDAR_DAYS,
+    };
     let ignored = file
         .ignore
         .unwrap_or_default()
@@ -190,6 +251,8 @@ fn load_from(
         month_ends_on,
         opener,
         archive_after_days,
+        calendars,
+        calendar_days,
         hook_instruction: file.hook_instruction,
         source: path.to_path_buf(),
     })
@@ -388,6 +451,93 @@ mod tests {
         let error = load_with(Some("archive_after_days = -3\n"), None).unwrap_err();
 
         assert!(error.ends_with("archive_after_days: '-3' is not a number of days; use 0 or more"));
+    }
+
+    #[test]
+    fn reads_the_calendars_in_order() {
+        let settings = load_with(
+            Some("calendars = [\n  { name = \"werk\", url = \"https://calendar.example.com/werk.ics\" },\n  { name = \"thuis\", url = \"http://homeserver.local/thuis.ics\" },\n]\n"),
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            settings.calendars,
+            vec![
+                CalendarSource {
+                    name: "werk".to_string(),
+                    url: "https://calendar.example.com/werk.ics".to_string(),
+                },
+                CalendarSource {
+                    name: "thuis".to_string(),
+                    url: "http://homeserver.local/thuis.ics".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn has_no_calendars_unless_configured() {
+        assert!(load_with(None, None).unwrap().calendars.is_empty());
+    }
+
+    #[test]
+    fn fetches_a_webcal_link_over_https() {
+        let settings = load_with(
+            Some("calendars = [{ name = \"thuis\", url = \"webcal://calendar.example.com/thuis.ics\" }]\n"),
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            settings.calendars[0].url,
+            "https://calendar.example.com/thuis.ics"
+        );
+    }
+
+    #[test]
+    fn a_calendar_url_that_is_no_web_address_is_an_error() {
+        let error = load_with(
+            Some("calendars = [{ name = \"werk\", url = \"~/werk.ics\" }]\n"),
+            None,
+        )
+        .unwrap_err();
+
+        assert!(error.ends_with(
+            "calendars: the url of 'werk' is not a web address; use the https:// or webcal:// link your calendar shares"
+        ));
+    }
+
+    #[test]
+    fn a_calendar_without_a_url_is_an_error() {
+        let error = load_with(Some("calendars = [{ name = \"werk\" }]\n"), None).unwrap_err();
+
+        assert!(error.contains("missing field `url`"), "{error}");
+    }
+
+    #[test]
+    fn shows_two_days_of_appointments_unless_configured() {
+        assert_eq!(load_with(None, None).unwrap().calendar_days, 2);
+        assert_eq!(
+            load_with(Some("calendar_days = 7\n"), None)
+                .unwrap()
+                .calendar_days,
+            7
+        );
+    }
+
+    #[test]
+    fn fewer_than_one_calendar_day_is_an_error() {
+        for days in ["0", "-1"] {
+            let error = load_with(Some(&format!("calendar_days = {days}\n")), None).unwrap_err();
+
+            assert!(
+                error.ends_with(&format!(
+                    "calendar_days: '{days}' is not a number of days; use 1 or more"
+                )),
+                "{error}"
+            );
+        }
     }
 
     #[test]
