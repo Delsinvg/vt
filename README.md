@@ -171,6 +171,7 @@ vt inbox Call the plumber
 vt inbox Call the plumber @tomorrow
 vt inbox Rake the leaves +garden @nextweek        # straight into a project
 vt inbox Review https://github.com/acme/garden/pull/125
+vt inbox Prepare the slides @meeting-cpo         # for a meeting in your calendar
 ```
 
 Links get a short, clickable name:
@@ -268,6 +269,22 @@ Added to inbox: Call the dentist (due 2026-12-02)
 ```
 
 An appointment that is already a todo, with the same text and date, is left out of the list, also after you checked it off or archived it, so you are never offered the same one twice.
+
+### Todos for a meeting
+
+`@meeting-<search>` ties a todo to a meeting in your calendars within the next 28 days, and dates it on the day of that meeting, unless you give a date of your own next to it:
+
+```sh
+vt inbox Prepare the slides @meeting-cpo
+vt inbox Send the agenda @monday @meeting-retro +garden
+vt due slides @meeting-cpo                        # tie an existing todo to a meeting
+```
+
+```markdown
+- [ ] Prepare the slides [meeting:: CPO Meeting 2026-12-02] 📅 2026-12-02
+```
+
+Dashes in the search stand for spaces, so `@meeting-cpo-meeting` searches "cpo meeting", and a small typo is forgiven. When several meetings match, such as a weekly one, you pick which; `@meeting` alone lists them all. The link is a Dataview inline field, so Obsidian shows it as plain text. `vt due … @none` removes it together with the date.
 
 ### Dates
 

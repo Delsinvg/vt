@@ -3,12 +3,13 @@ use std::io::Write;
 
 use chrono::NaiveDate;
 
-use super::choose::choose;
-use super::{bottom_up, open_todos, plain};
-use crate::dates::{Calendar, Schedule, parse_schedule};
+use super::choose::{choose, choose_meeting};
+use super::{Planning, bottom_up, open_todos, plain};
+use crate::dates::{Schedule, parse_schedule};
+use crate::meeting::split_meeting;
 use crate::picker::Prompt;
 use crate::recurrence::Recurrence;
-use crate::todo::Todo;
+use crate::todo::{MeetingLink, Todo};
 use crate::vault::{Vault, VaultTodo};
 
 const DATE_NEEDED: &str =
@@ -86,7 +87,7 @@ pub fn set_due(
     todos: &[VaultTodo],
     query: &str,
     when: &[String],
-    calendar: &Calendar,
+    planning: &Planning,
     prompt: &mut impl Prompt,
     out: &mut impl Write,
 ) -> Result<(), Box<dyn Error>> {
@@ -109,9 +110,31 @@ pub fn set_due(
     }
 
     let words: Vec<&str> = answer.iter().map(String::as_str).collect();
-    let schedule = parse_schedule(&words, calendar)?;
+    let (dates, meeting) = split_meeting(&words)?;
+    let schedule = match dates.as_slice() {
+        [] => None,
+        dates => Some(parse_schedule(dates, planning.calendar)?),
+    };
+    if let (Some(Schedule::NoDate), Some(_)) = (&schedule, &meeting) {
+        return Err(format!(
+            "@{} clears the date and the meeting; give it on its own",
+            dates[0]
+        )
+        .into());
+    }
+    let link = match meeting {
+        Some(query) => match choose_meeting(&query, planning, prompt)? {
+            Some(link) => Some(link),
+            None => {
+                writeln!(out, "No meeting chosen, so nothing changed")?;
+                return Ok(());
+            }
+        },
+        None => None,
+    };
+
     for found in chosen {
-        let rescheduled = rescheduled(&found.todo, &schedule);
+        let rescheduled = updated(&found.todo, schedule.as_ref(), link.as_ref());
         vault.replace_todo(found, &rescheduled)?;
         writeln!(
             out,
@@ -132,11 +155,30 @@ fn words_of_answer(answer: &str) -> Vec<String> {
         .collect()
 }
 
+fn updated(todo: &Todo, schedule: Option<&Schedule>, link: Option<&MeetingLink>) -> Todo {
+    let rescheduled = match schedule {
+        Some(schedule) => rescheduled(todo, schedule),
+        None => todo.clone(),
+    };
+    match link {
+        Some(link) => Todo {
+            due: rescheduled
+                .due
+                .filter(|_| schedule.is_some())
+                .or(Some(link.day)),
+            meeting: Some(link.clone()),
+            ..rescheduled
+        },
+        None => rescheduled,
+    }
+}
+
 fn rescheduled(todo: &Todo, schedule: &Schedule) -> Todo {
     match schedule {
         Schedule::NoDate => Todo {
             due: None,
             recurrence: None,
+            meeting: None,
             ..todo.clone()
         },
         Schedule::Due(due) => Todo {
@@ -152,10 +194,14 @@ fn rescheduled(todo: &Todo, schedule: &Schedule) -> Todo {
 }
 
 fn describe_schedule(todo: &Todo) -> String {
-    match (todo.due, &todo.recurrence) {
+    let schedule = match (todo.due, &todo.recurrence) {
         (Some(due), Some(rule)) => format!("due {due}, repeats {rule}"),
         (Some(due), None) => format!("due {due}"),
         (None, _) => "no due date".to_string(),
+    };
+    match &todo.meeting {
+        Some(link) => format!("{schedule}, for {}", link.title),
+        None => schedule,
     }
 }
 
@@ -177,9 +223,28 @@ pub fn split_date(words: &[String]) -> (String, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::appointments::{Appointment, Planned, Schedule as Meetings, When};
+    use crate::dates::Calendar;
     use crate::picker::ScriptedPrompt;
     use std::fs;
     use tempfile::TempDir;
+
+    fn meetings() -> Meetings {
+        let start = NaiveDate::from_ymd_opt(2026, 11, 24)
+            .unwrap()
+            .and_hms_opt(13, 0, 0)
+            .unwrap();
+        Meetings {
+            planned: vec![Planned {
+                calendar: "werk".to_string(),
+                appointment: Appointment {
+                    title: "CPO Meeting".to_string(),
+                    when: When::Timed { start, end: start },
+                },
+            }],
+            problems: Vec::new(),
+        }
+    }
 
     const INBOX: &str = "# Inbox\n\n- [ ] Buy milk\n- [ ] Call the plumber 📅 2026-11-27\n";
 
@@ -229,12 +294,16 @@ mod tests {
         ) -> Result<(), Box<dyn Error>> {
             let todos = self.vault.todos().unwrap();
             let when: Vec<String> = when.iter().map(|word| word.to_string()).collect();
+            let upcoming = || Ok(meetings());
             set_due(
                 &self.vault,
                 &todos,
                 query,
                 &when,
-                &Calendar::on(friday()),
+                &Planning {
+                    calendar: &Calendar::on(friday()),
+                    upcoming_meetings: &upcoming,
+                },
                 prompt,
                 &mut self.output,
             )
@@ -616,5 +685,96 @@ mod tests {
 
         assert_eq!(scenario.inbox(), INBOX);
         assert_eq!(scenario.printed(), "Nothing changed\n");
+    }
+
+    #[test]
+    fn due_links_a_todo_to_a_meeting_on_its_day() {
+        let mut scenario = Scenario::new();
+
+        scenario
+            .set_due(
+                "plumber",
+                &["meeting-cpo"],
+                &mut ScriptedPrompt::non_interactive(),
+            )
+            .unwrap();
+
+        assert!(
+            scenario.inbox().contains(
+                "- [ ] Call the plumber [meeting:: CPO Meeting 2026-11-24] 📅 2026-11-24\n"
+            )
+        );
+        assert_eq!(
+            scenario.printed(),
+            "Call the plumber: due 2026-11-24, for CPO Meeting\n"
+        );
+    }
+
+    #[test]
+    fn due_keeps_its_own_date_next_to_a_meeting() {
+        let mut scenario = Scenario::new();
+
+        scenario
+            .set_due(
+                "plumber",
+                &["monday", "meeting-cpo"],
+                &mut ScriptedPrompt::non_interactive(),
+            )
+            .unwrap();
+
+        assert!(
+            scenario.inbox().contains(
+                "- [ ] Call the plumber [meeting:: CPO Meeting 2026-11-24] 📅 2026-11-23\n"
+            )
+        );
+    }
+
+    #[test]
+    fn none_clears_the_meeting_too() {
+        let mut scenario =
+            Scenario::with_inbox("- [ ] Slides [meeting:: CPO Meeting 2026-11-24] 📅 2026-11-24\n");
+
+        scenario
+            .set_due("slides", &["none"], &mut ScriptedPrompt::non_interactive())
+            .unwrap();
+
+        assert_eq!(scenario.inbox(), "- [ ] Slides\n");
+    }
+
+    #[test]
+    fn none_next_to_a_meeting_is_an_error() {
+        let mut scenario = Scenario::new();
+
+        let error = scenario
+            .set_due(
+                "plumber",
+                &["none", "meeting-cpo"],
+                &mut ScriptedPrompt::non_interactive(),
+            )
+            .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "@none clears the date and the meeting; give it on its own"
+        );
+    }
+
+    #[test]
+    fn an_unknown_meeting_changes_nothing() {
+        let mut scenario = Scenario::new();
+
+        let error = scenario
+            .set_due(
+                "plumber",
+                &["meeting-retro"],
+                &mut ScriptedPrompt::non_interactive(),
+            )
+            .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "no meeting in the next 28 days matches 'retro'"
+        );
+        assert_eq!(scenario.inbox(), INBOX);
     }
 }

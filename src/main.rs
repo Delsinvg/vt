@@ -8,6 +8,7 @@ mod git;
 mod inbox;
 mod links;
 mod markdown;
+mod meeting;
 mod opener;
 mod output;
 mod picker;
@@ -28,7 +29,7 @@ use clap::Parser;
 
 use appointments::{Cache, Schedule};
 use cli::{Cli, Command};
-use commands::{Owner, Scope, Showing};
+use commands::{Owner, Planning, Scope, Showing};
 use dates::{Calendar, Period};
 use output::Style;
 use picker::TerminalPrompt;
@@ -76,6 +77,18 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     let calendar_cache = Cache::new(config::cache_folder(), settings.calendar_cache_minutes);
     let todos_of =
         |owner| -> io::Result<_> { Ok(commands::owned_by(vault.todos()?, layout, owner)) };
+    let upcoming_meetings = || -> io::Result<Schedule> {
+        Ok(appointments::load(
+            settings.calendars_to_read()?,
+            &commands::days_to_link_from(today),
+            appointments::local_zone(),
+            &calendar_cache,
+        ))
+    };
+    let planning = Planning {
+        calendar: &calendar,
+        upcoming_meetings: &upcoming_meetings,
+    };
 
     match cli.command {
         Command::Hook => {}
@@ -109,7 +122,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             commands::list_todos(&todos_of(Owner::Me)?, &scope, today, style, &mut out)?
         }
         Command::Inbox { words, .. } => {
-            commands::add_todo(&vault, layout, &words, &calendar, &mut prompt, &mut out)?
+            commands::add_todo(&vault, layout, &words, &planning, &mut prompt, &mut out)?
         }
         Command::Move { words } => commands::move_todos(
             &vault,
@@ -143,7 +156,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 &todos_of(Owner::Me)?,
                 &query,
                 &when,
-                &calendar,
+                &planning,
                 &mut prompt,
                 &mut out,
             )?

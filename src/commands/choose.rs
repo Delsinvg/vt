@@ -2,12 +2,15 @@ use std::error::Error;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::plain;
+use super::{DAYS_TO_LINK_FROM, Planning, appointment_option, plain};
+use crate::meeting::{self, MeetingQuery};
 use crate::picker::Prompt;
 use crate::select;
+use crate::todo::MeetingLink;
 use crate::vault::VaultTodo;
 
 const WHICH_TODO: &str = "Which todo?";
+const WHICH_MEETING: &str = "Which meeting?";
 
 pub(super) fn choose<'a>(
     open: &[&'a VaultTodo],
@@ -117,6 +120,45 @@ pub(super) fn choose_project<'a>(
                 .collect();
             let picked = prompt.pick_one("Which project?", options)?;
             Ok(picked.map(|option| &projects[candidates[option]]))
+        }
+    }
+}
+
+pub(super) fn choose_meeting(
+    query: &MeetingQuery,
+    planning: &Planning,
+    prompt: &mut impl Prompt,
+) -> Result<Option<MeetingLink>, Box<dyn Error>> {
+    let schedule = (planning.upcoming_meetings)()?;
+    let found = meeting::matching(&schedule.planned, query);
+    let trouble = if schedule.problems.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", schedule.problems.join("; "))
+    };
+
+    match (found.len(), query.search.as_deref()) {
+        (0, Some(search)) => Err(format!(
+            "no meeting in the next {DAYS_TO_LINK_FROM} days matches '{search}'{trouble}"
+        )
+        .into()),
+        (0, None) => {
+            Err(format!("no meetings in the next {DAYS_TO_LINK_FROM} days{trouble}").into())
+        }
+        (1, Some(_)) => Ok(Some(meeting::link_to(found[0]))),
+        (_, None) if !prompt.interactive() => {
+            Err("name the meeting, e.g. '@meeting-standup'".into())
+        }
+        (count, Some(search)) if !prompt.interactive() => {
+            Err(format!("{count} meetings match '{search}'; be more specific").into())
+        }
+        _ => {
+            let options = found
+                .iter()
+                .map(|planned| appointment_option(planned.appointment.when.first_day(), planned))
+                .collect();
+            let picked = prompt.pick_one(WHICH_MEETING, options)?;
+            Ok(picked.map(|option| meeting::link_to(found[option])))
         }
     }
 }

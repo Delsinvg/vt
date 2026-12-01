@@ -77,7 +77,7 @@ pub enum Command {
 
     #[command(
         about = "Add a todo to your inbox, or show the inbox without text; --calendar picks from your calendars",
-        after_help = "Examples:\n  vt inbox Call the plumber\n  vt inbox Call the plumber @tomorrow\n  vt inbox Rake the leaves +garden     (straight into a project)\n  vt inbox Review https://gitlab.com/acme/shop/-/merge_requests/12\n  vt inbox --calendar                  (pick from your calendars)\n\nDates: today, tomorrow, monday..sunday, thisweek, nextweek, thismonth, nextmonth, 25/11, 2026-12-01 (Dutch words work too)"
+        after_help = "Examples:\n  vt inbox Call the plumber\n  vt inbox Call the plumber @tomorrow\n  vt inbox Rake the leaves +garden     (straight into a project)\n  vt inbox Review https://gitlab.com/acme/shop/-/merge_requests/12\n  vt inbox Prepare the slides @meeting-cpo  (for a meeting in your calendars)\n  vt inbox --calendar                  (pick from your calendars)\n\nDates: today, tomorrow, monday..sunday, thisweek, nextweek, thismonth, nextmonth, 25/11, 2026-12-01 (Dutch words work too)"
     )]
     Inbox {
         #[arg(

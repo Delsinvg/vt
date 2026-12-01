@@ -4,7 +4,7 @@ use std::path::Path;
 
 use chrono::{Days, NaiveDate};
 
-use super::plain;
+use super::{appointment_option, plain};
 use crate::appointments::{Planned, Schedule};
 use crate::dates::Period;
 use crate::inbox::NewTodo;
@@ -35,13 +35,7 @@ impl Candidate<'_> {
     }
 
     fn option(&self) -> String {
-        format!(
-            "{}  {}  {}  ({})",
-            self.due,
-            self.planned.appointment.when.clock(),
-            self.title(),
-            self.planned.calendar
-        )
+        appointment_option(self.due, self.planned)
     }
 
     fn todo(&self) -> NewTodo {
@@ -50,6 +44,7 @@ impl Candidate<'_> {
             due: Some(self.due),
             recurrence: None,
             project: None,
+            meeting: None,
         }
     }
 }

@@ -93,7 +93,8 @@ fn failed(output: Output) -> String {
     String::from_utf8(output.stderr).unwrap()
 }
 
-fn serve_once(body: &'static str) -> String {
+fn serve_once(body: impl Into<String>) -> String {
+    let body = body.into();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     thread::spawn(move || {
@@ -313,6 +314,36 @@ fn picking_from_the_calendar_takes_no_text() {
 
     assert!(
         failed(sandbox.run(&["inbox", "--calendar", "Buy milk"])).contains("cannot be used with")
+    );
+}
+
+#[test]
+fn a_todo_added_for_a_meeting_is_linked_to_it_and_dated_on_its_day() {
+    let sandbox = Sandbox::new();
+    let meeting_day = chrono::Local::now().date_naive() + chrono::Days::new(3);
+    let url = serve_once(format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//vt//test//EN\r\n\
+         BEGIN:VEVENT\r\nUID:1\r\nSUMMARY:CPO Meeting\r\n\
+         DTSTART;VALUE=DATE:{}\r\nEND:VEVENT\r\n\
+         END:VCALENDAR\r\n",
+        meeting_day.format("%Y%m%d")
+    ));
+    fs::create_dir_all(sandbox.path("config/vt")).unwrap();
+    fs::write(
+        sandbox.path("config/vt/local.toml"),
+        format!("calendars = [{{ name = \"werk\", url = \"{url}\" }}]\n"),
+    )
+    .unwrap();
+
+    assert_eq!(
+        sandbox.vt(&["inbox", "Presentatie", "voorbereiden", "@meeting-cpo"]),
+        format!("Added to inbox: Presentatie voorbereiden (due {meeting_day}, for CPO Meeting)\n")
+    );
+    assert_eq!(
+        sandbox.read("Inbox.md"),
+        format!(
+            "- [ ] Presentatie voorbereiden [meeting:: CPO Meeting {meeting_day}] 📅 {meeting_day}\n"
+        )
     );
 }
 

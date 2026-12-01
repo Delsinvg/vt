@@ -23,12 +23,40 @@ pub use recap::recap;
 pub use relocate::move_todos;
 pub use sync::sync;
 
+use std::io;
 use std::path::Path;
 
+use chrono::{Days, NaiveDate};
+
+use crate::appointments::{Planned, Schedule};
 use crate::config::Layout;
+use crate::dates::{Calendar, Period};
 use crate::output::Style;
 use crate::select;
 use crate::vault::VaultTodo;
+
+const DAYS_TO_LINK_FROM: u64 = 28;
+
+pub struct Planning<'a> {
+    pub calendar: &'a Calendar,
+    pub upcoming_meetings: &'a dyn Fn() -> io::Result<Schedule>,
+}
+
+pub fn days_to_link_from(today: NaiveDate) -> Period {
+    Period {
+        from: today,
+        until: today + Days::new(DAYS_TO_LINK_FROM - 1),
+    }
+}
+
+fn appointment_option(day: NaiveDate, planned: &Planned) -> String {
+    format!(
+        "{day}  {}  {}  ({})",
+        planned.appointment.when.clock(),
+        planned.appointment.title,
+        planned.calendar
+    )
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Owner {

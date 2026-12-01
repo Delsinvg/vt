@@ -4,8 +4,9 @@ use chrono::NaiveDate;
 
 use crate::dates::{Calendar, Schedule, ScheduleError, parse_schedule};
 use crate::links;
+use crate::meeting::{MeetingQuery, TwoMeetings, split_meeting};
 use crate::recurrence::Recurrence;
-use crate::todo::Todo;
+use crate::todo::{MeetingLink, Todo};
 
 #[derive(Debug, PartialEq)]
 pub struct NewTodo {
@@ -13,6 +14,7 @@ pub struct NewTodo {
     pub due: Option<NaiveDate>,
     pub recurrence: Option<Recurrence>,
     pub project: Option<String>,
+    pub meeting: Option<MeetingLink>,
 }
 
 impl NewTodo {
@@ -20,7 +22,7 @@ impl NewTodo {
         Todo {
             text: self.text.clone(),
             done: false,
-            meeting: None,
+            meeting: self.meeting.clone(),
             recurrence: self.recurrence.map(|recurrence| recurrence.to_string()),
             due: self.due,
             completed: None,
@@ -33,6 +35,7 @@ impl NewTodo {
 pub enum ComposeError {
     Empty,
     Date(ScheduleError),
+    Meeting(TwoMeetings),
 }
 
 impl fmt::Display for ComposeError {
@@ -40,13 +43,17 @@ impl fmt::Display for ComposeError {
         match self {
             Self::Empty => write!(formatter, "nothing to add: give the todo some text"),
             Self::Date(unknown) => unknown.fmt(formatter),
+            Self::Meeting(two) => two.fmt(formatter),
         }
     }
 }
 
 impl std::error::Error for ComposeError {}
 
-pub fn compose(words: &[String], calendar: &Calendar) -> Result<NewTodo, ComposeError> {
+pub fn compose(
+    words: &[String],
+    calendar: &Calendar,
+) -> Result<(NewTodo, Option<MeetingQuery>), ComposeError> {
     let mut text_parts = Vec::new();
     let mut when = Vec::new();
     let mut project = None;
@@ -70,17 +77,22 @@ pub fn compose(words: &[String], calendar: &Calendar) -> Result<NewTodo, Compose
         return Err(ComposeError::Empty);
     }
 
-    let (due, recurrence) = match parse_schedule(&when, calendar).map_err(ComposeError::Date)? {
+    let (dates, meeting) = split_meeting(&when).map_err(ComposeError::Meeting)?;
+    let (due, recurrence) = match parse_schedule(&dates, calendar).map_err(ComposeError::Date)? {
         Schedule::NoDate => (None, None),
         Schedule::Due(due) => (Some(due), None),
         Schedule::Repeating { due, recurrence } => (Some(due), Some(recurrence)),
     };
-    Ok(NewTodo {
-        text: text_parts.join(" "),
-        due,
-        recurrence,
-        project,
-    })
+    Ok((
+        NewTodo {
+            text: text_parts.join(" "),
+            due,
+            recurrence,
+            project,
+            meeting: None,
+        },
+        meeting,
+    ))
 }
 
 #[cfg(test)]
@@ -97,21 +109,25 @@ mod tests {
 
     #[test]
     fn plain_words_become_the_todo_text() {
-        let todo = compose(&words("Call the plumber"), &friday()).unwrap();
+        let todo = compose(&words("Call the plumber"), &friday()).unwrap().0;
 
         assert_eq!(todo.line(), "- [ ] Call the plumber");
     }
 
     #[test]
     fn an_at_word_becomes_the_due_date() {
-        let todo = compose(&words("Call the plumber @nextweek"), &friday()).unwrap();
+        let todo = compose(&words("Call the plumber @nextweek"), &friday())
+            .unwrap()
+            .0;
 
         assert_eq!(todo.line(), "- [ ] Call the plumber 📅 2026-11-27");
     }
 
     #[test]
     fn the_due_date_may_be_written_anywhere() {
-        let todo = compose(&words("@morgen Call the plumber"), &friday()).unwrap();
+        let todo = compose(&words("@morgen Call the plumber"), &friday())
+            .unwrap()
+            .0;
 
         assert_eq!(todo.line(), "- [ ] Call the plumber 📅 2026-11-21");
     }
@@ -122,7 +138,8 @@ mod tests {
             &words("Review https://gitlab.com/acme/shop/-/merge_requests/12"),
             &friday(),
         )
-        .unwrap();
+        .unwrap()
+        .0;
 
         assert_eq!(
             todo.text,
@@ -133,7 +150,7 @@ mod tests {
     #[test]
     fn a_quoted_sentence_is_split_into_words() {
         let quoted = vec!["Review https://gitlab.com/acme/shop/-/issues/3 @tomorrow".to_string()];
-        let todo = compose(&quoted, &friday()).unwrap();
+        let todo = compose(&quoted, &friday()).unwrap().0;
 
         assert_eq!(
             todo.line(),
@@ -143,7 +160,9 @@ mod tests {
 
     #[test]
     fn a_plus_word_names_the_project() {
-        let todo = compose(&words("Rake the leaves +garden @friday"), &friday()).unwrap();
+        let todo = compose(&words("Rake the leaves +garden @friday"), &friday())
+            .unwrap()
+            .0;
 
         assert_eq!(todo.project, Some("garden".to_string()));
         assert_eq!(todo.line(), "- [ ] Rake the leaves 📅 2026-11-27");
@@ -151,7 +170,7 @@ mod tests {
 
     #[test]
     fn a_lone_plus_is_just_text() {
-        let todo = compose(&words("Add 1 + 1"), &friday()).unwrap();
+        let todo = compose(&words("Add 1 + 1"), &friday()).unwrap().0;
 
         assert_eq!(todo.project, None);
         assert_eq!(todo.text, "Add 1 + 1");
@@ -159,7 +178,9 @@ mod tests {
 
     #[test]
     fn an_every_word_makes_the_todo_repeat() {
-        let todo = compose(&words("Send the weekly report @elke-vrijdag"), &friday()).unwrap();
+        let todo = compose(&words("Send the weekly report @elke-vrijdag"), &friday())
+            .unwrap()
+            .0;
 
         assert_eq!(
             todo.line(),
@@ -169,7 +190,9 @@ mod tests {
 
     #[test]
     fn a_date_and_an_every_word_together_set_the_first_occurrence() {
-        let todo = compose(&words("Pay the rent @1/12 @every-month"), &friday()).unwrap();
+        let todo = compose(&words("Pay the rent @1/12 @every-month"), &friday())
+            .unwrap()
+            .0;
 
         assert_eq!(
             todo.line(),
@@ -200,5 +223,29 @@ mod tests {
 
         assert_eq!(error, ComposeError::Empty);
         assert_eq!(error.to_string(), "nothing to add: give the todo some text");
+    }
+
+    #[test]
+    fn a_meeting_word_is_kept_apart_for_looking_up_later() {
+        let (todo, meeting) =
+            compose(&words("Presentatie voorbereiden @meeting-cpo"), &friday()).unwrap();
+
+        assert_eq!(todo.line(), "- [ ] Presentatie voorbereiden");
+        assert_eq!(
+            meeting,
+            Some(MeetingQuery {
+                search: Some("cpo".to_string())
+            })
+        );
+    }
+
+    #[test]
+    fn two_meeting_words_are_an_error() {
+        let error = compose(&words("Slides @meeting-cpo @meeting-retro"), &friday()).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "@meeting-cpo and @meeting-retro are both meetings; a todo belongs to one"
+        );
     }
 }
