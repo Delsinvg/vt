@@ -20,6 +20,7 @@ impl NewTodo {
         Todo {
             text: self.text.clone(),
             done: false,
+            meeting: None,
             recurrence: self.recurrence.map(|recurrence| recurrence.to_string()),
             due: self.due,
             completed: None,

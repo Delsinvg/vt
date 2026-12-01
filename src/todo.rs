@@ -4,14 +4,23 @@ const DUE_MARKER: &str = "📅";
 const COMPLETED_MARKER: &str = "✅";
 const RECURRENCE_MARKER: &str = "🔁";
 const DATE_FORMAT: &str = "%Y-%m-%d";
+const MEETING_FIELD_START: &str = "[meeting::";
+const FIELD_END: &str = "]";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Todo {
     pub text: String,
     pub done: bool,
+    pub meeting: Option<MeetingLink>,
     pub recurrence: Option<String>,
     pub due: Option<NaiveDate>,
     pub completed: Option<NaiveDate>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeetingLink {
+    pub title: String,
+    pub day: NaiveDate,
 }
 
 enum Field<'a> {
@@ -26,15 +35,25 @@ impl Todo {
         let mut todo = Self {
             text: String::new(),
             done,
+            meeting: None,
             recurrence: None,
             due: None,
             completed: None,
         };
 
-        while let Some((before, field)) = split_trailing_field(text)
-            && todo.fill(field)
-        {
-            text = before;
+        loop {
+            if todo.meeting.is_none()
+                && let Some((before, link)) = split_trailing_meeting(text)
+            {
+                todo.meeting = Some(link);
+                text = before;
+            } else if let Some((before, field)) = split_trailing_field(text)
+                && todo.fill(field)
+            {
+                text = before;
+            } else {
+                break;
+            }
         }
 
         todo.text = text.to_string();
@@ -56,6 +75,13 @@ impl Todo {
     pub fn render(&self) -> String {
         let checkbox = if self.done { "- [x]" } else { "- [ ]" };
         let mut line = format!("{checkbox} {}", self.text);
+        if let Some(link) = &self.meeting {
+            line.push_str(&format!(
+                " {MEETING_FIELD_START} {} {}{FIELD_END}",
+                link.title,
+                link.day.format(DATE_FORMAT)
+            ));
+        }
         if let Some(rule) = &self.recurrence {
             line.push_str(&format!(" {RECURRENCE_MARKER} {rule}"));
         }
@@ -101,6 +127,23 @@ fn split_trailing_field(text: &str) -> Option<(&str, Field<'_>)> {
     Some((before, field))
 }
 
+/// @see https://blacksmithgu.github.io/obsidian-dataview/annotation/add-metadata/#inline-fields
+fn split_trailing_meeting(text: &str) -> Option<(&str, MeetingLink)> {
+    let inside_brackets = text.trim_end().strip_suffix(FIELD_END)?;
+    let position = inside_brackets.rfind(MEETING_FIELD_START)?;
+    let (title, day) = inside_brackets[position + MEETING_FIELD_START.len()..]
+        .trim()
+        .rsplit_once(' ')?;
+    let link = MeetingLink {
+        title: title.trim().to_string(),
+        day: parse_date(day)?,
+    };
+    if link.title.is_empty() {
+        return None;
+    }
+    Some((text[..position].trim_end(), link))
+}
+
 /// @see https://publish.obsidian.md/tasks/Getting+Started/Recurring+Tasks
 fn looks_like_a_rule(value: &str) -> bool {
     !value.is_empty()
@@ -133,6 +176,7 @@ mod tests {
         Todo {
             text: text.to_string(),
             done: false,
+            meeting: None,
             recurrence: None,
             due: None,
             completed: None,
@@ -236,6 +280,7 @@ mod tests {
         let todo = Todo {
             text: "Call the plumber".to_string(),
             done: true,
+            meeting: None,
             recurrence: Some("every week".to_string()),
             due: Some(date(2026, 11, 27)),
             completed: Some(date(2026, 11, 25)),
@@ -288,6 +333,88 @@ mod tests {
 
         assert_eq!(todo.text, "Fix the 🔁");
         assert_eq!(todo.recurrence, None);
+    }
+
+    fn cpo_meeting() -> MeetingLink {
+        MeetingLink {
+            title: "CPO Meeting".to_string(),
+            day: date(2026, 12, 2),
+        }
+    }
+
+    #[test]
+    fn reads_the_meeting_a_todo_belongs_to() {
+        let todo = Todo::parse(
+            "- [ ] Presentatie voorbereiden [meeting:: CPO Meeting 2026-12-02] 📅 2026-12-01",
+        )
+        .unwrap();
+
+        assert_eq!(todo.text, "Presentatie voorbereiden");
+        assert_eq!(todo.meeting, Some(cpo_meeting()));
+        assert_eq!(todo.due, Some(date(2026, 12, 1)));
+    }
+
+    #[test]
+    fn writes_the_meeting_before_the_dates() {
+        let todo = Todo {
+            meeting: Some(cpo_meeting()),
+            due: Some(date(2026, 12, 2)),
+            ..open_todo("Presentatie voorbereiden")
+        };
+
+        assert_eq!(
+            todo.render(),
+            "- [ ] Presentatie voorbereiden [meeting:: CPO Meeting 2026-12-02] 📅 2026-12-02"
+        );
+    }
+
+    #[test]
+    fn reads_a_meeting_written_after_the_dates() {
+        let todo = Todo::parse(
+            "- [x] Slides nalezen 📅 2026-12-02 ✅ 2026-12-01 [meeting:: CPO Meeting 2026-12-02]",
+        )
+        .unwrap();
+
+        assert_eq!(todo.text, "Slides nalezen");
+        assert_eq!(todo.meeting, Some(cpo_meeting()));
+        assert_eq!(todo.completed, Some(date(2026, 12, 1)));
+    }
+
+    #[test]
+    fn a_meeting_title_may_contain_spaces_and_dates() {
+        let todo =
+            Todo::parse("- [ ] Agenda sturen [meeting:: Retro 2026-11-30 sprint 4 2026-12-04]")
+                .unwrap();
+
+        assert_eq!(
+            todo.meeting,
+            Some(MeetingLink {
+                title: "Retro 2026-11-30 sprint 4".to_string(),
+                day: date(2026, 12, 4),
+            })
+        );
+    }
+
+    #[test]
+    fn a_meeting_field_without_a_valid_day_stays_in_the_text() {
+        for line in [
+            "- [ ] Bellen [meeting:: CPO Meeting]",
+            "- [ ] Bellen [meeting:: CPO Meeting 2026-13-02]",
+            "- [ ] Bellen [meeting:: 2026-12-02]",
+            "- [ ] Bellen [meeting:: CPO Meeting 2026-12-02] voor de demo",
+        ] {
+            let todo = Todo::parse(line).unwrap();
+
+            assert_eq!(todo.meeting, None, "{line}");
+            assert_eq!(todo.render(), line);
+        }
+    }
+
+    #[test]
+    fn a_todo_linked_to_a_meeting_keeps_its_line_when_rendered_again() {
+        let line = "- [x] Presentatie voorbereiden [meeting:: CPO Meeting 2026-12-02] 🔁 every week 📅 2026-12-02 ✅ 2026-12-01";
+
+        assert_eq!(Todo::parse(line).unwrap().render(), line);
     }
 
     #[test]

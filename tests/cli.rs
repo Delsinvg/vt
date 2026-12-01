@@ -317,6 +317,24 @@ fn picking_from_the_calendar_takes_no_text() {
 }
 
 #[test]
+fn a_todo_keeps_its_meeting_when_it_is_rescheduled_or_repeated() {
+    let sandbox = Sandbox::new();
+    sandbox.note(
+        "Inbox.md",
+        "- [ ] Agenda sturen [meeting:: Retro 2099-01-15] 🔁 every week 📅 2099-01-14\n",
+    );
+
+    sandbox.vt(&["due", "agenda", "@2099-01-13"]);
+    sandbox.vt(&["tick", "agenda"]);
+
+    let inbox = sandbox.read("Inbox.md");
+    assert!(
+        inbox.starts_with("- [ ] Agenda sturen [meeting:: Retro 2099-01-15] 🔁 every week 📅 2099-01-20\n- [x] Agenda sturen [meeting:: Retro 2099-01-15] 🔁 every week 📅 2099-01-13 ✅ "),
+        "{inbox}"
+    );
+}
+
+#[test]
 fn a_repeating_todo_comes_back_when_it_is_checked_off() {
     let sandbox = Sandbox::new();
 
