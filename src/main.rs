@@ -87,11 +87,26 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             let owner = if agent { Owner::Agent } else { Owner::Me };
             commands::list_todos(&todos_of(owner)?, &scope, today, style, &mut out)?
         }
-        Command::Inbox { words } if words.is_empty() => {
+        Command::Inbox { calendar: true, .. } => {
+            let schedule = appointments::load(
+                &settings.calendars,
+                &commands::days_to_pick_from(today),
+                appointments::local_zone(),
+            );
+            commands::add_from_calendar(
+                &vault,
+                &layout.inbox,
+                &schedule,
+                today,
+                &mut prompt,
+                &mut out,
+            )?
+        }
+        Command::Inbox { words, .. } if words.is_empty() => {
             let scope = Scope::Matching(layout.inbox.display().to_string());
             commands::list_todos(&todos_of(Owner::Me)?, &scope, today, style, &mut out)?
         }
-        Command::Inbox { words } => {
+        Command::Inbox { words, .. } => {
             commands::add_todo(&vault, &layout, &words, &calendar, &mut prompt, &mut out)?
         }
         Command::Move { words } => commands::move_todos(

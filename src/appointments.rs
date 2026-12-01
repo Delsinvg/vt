@@ -20,6 +20,8 @@ use feed::DownloadError;
 const MOST_OCCURRENCES_PER_EVENT: u16 = 1000;
 const UNTITLED: &str = "(no title)";
 const ZONE_VARIABLE: &str = "TZ";
+const ALL_DAY: &str = "all day";
+const CLOCK_FORMAT: &str = "%H:%M";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Appointment {
@@ -40,7 +42,7 @@ pub enum When {
 }
 
 impl When {
-    fn first_day(&self) -> NaiveDate {
+    pub fn first_day(&self) -> NaiveDate {
         match self {
             Self::AllDay { first, .. } => *first,
             Self::Timed { start, .. } => start.date(),
@@ -63,6 +65,18 @@ impl When {
 
     pub fn covers(&self, day: NaiveDate) -> bool {
         self.first_day() <= day && day <= self.last_day()
+    }
+
+    pub fn clock(&self) -> String {
+        match self {
+            Self::AllDay { .. } => ALL_DAY.to_string(),
+            Self::Timed { start, end } if start == end => start.format(CLOCK_FORMAT).to_string(),
+            Self::Timed { start, end } => format!(
+                "{}-{}",
+                start.format(CLOCK_FORMAT),
+                end.format(CLOCK_FORMAT)
+            ),
+        }
     }
 
     pub fn starting_time(&self) -> Option<NaiveTime> {

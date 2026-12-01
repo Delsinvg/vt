@@ -203,6 +203,37 @@ fn the_agenda_still_shows_todos_when_a_calendar_cannot_be_reached() {
 }
 
 #[test]
+fn picking_from_the_calendar_needs_a_terminal() {
+    let sandbox = Sandbox::new();
+    let url = serve_once(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//vt//test//EN\r\n\
+         BEGIN:VEVENT\r\nUID:1\r\nSUMMARY:Tandarts bellen\r\n\
+         DTSTART;VALUE=DATE:20200101\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\n\
+         END:VCALENDAR\r\n",
+    );
+    fs::create_dir_all(sandbox.path("config/vt")).unwrap();
+    fs::write(
+        sandbox.path("config/vt/config.toml"),
+        format!("calendars = [{{ name = \"thuis\", url = \"{url}\" }}]\n"),
+    )
+    .unwrap();
+
+    assert_eq!(
+        failed(sandbox.run(&["inbox", "--calendar"])),
+        "vt: vt inbox --calendar lets you pick from a list, so it needs a terminal\n"
+    );
+}
+
+#[test]
+fn picking_from_the_calendar_takes_no_text() {
+    let sandbox = Sandbox::new();
+
+    assert!(
+        failed(sandbox.run(&["inbox", "--calendar", "Buy milk"])).contains("cannot be used with")
+    );
+}
+
+#[test]
 fn a_repeating_todo_comes_back_when_it_is_checked_off() {
     let sandbox = Sandbox::new();
 

@@ -4,17 +4,15 @@ use std::io::{self, Write};
 use chrono::NaiveDate;
 
 use super::{in_notes_matching, note_title, open_todos, repeat_label};
-use crate::appointments::{Planned, Schedule, When};
+use crate::appointments::{Planned, Schedule};
 use crate::dates::Period;
 use crate::output::Style;
 use crate::vault::VaultTodo;
 
 const OVERDUE: &str = "overdue";
 const TODAY: &str = "today";
-const ALL_DAY: &str = "all day";
 const LABEL_WIDTH: usize = 7;
 const TIME_WIDTH: usize = 11;
-const TIME_FORMAT: &str = "%H:%M";
 
 enum Entry<'a> {
     Appointment(&'a Planned),
@@ -99,15 +97,9 @@ pub fn agenda(
 }
 
 fn appointment_line(planned: &Planned, style: Style) -> String {
-    let time = match planned.appointment.when {
-        When::AllDay { .. } => ALL_DAY.to_string(),
-        When::Timed { start, end } if start == end => start.format(TIME_FORMAT).to_string(),
-        When::Timed { start, end } => {
-            format!("{}-{}", start.format(TIME_FORMAT), end.format(TIME_FORMAT))
-        }
-    };
     format!(
-        "{time:<TIME_WIDTH$}  {}  {}",
+        "{:<TIME_WIDTH$}  {}  {}",
+        planned.appointment.when.clock(),
         planned.appointment.title,
         style.dim(&format!("({})", planned.calendar))
     )
@@ -128,7 +120,7 @@ fn todo_line(found: &VaultTodo, style: Style) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::appointments::Appointment;
+    use crate::appointments::{Appointment, When};
     use crate::todo::Todo;
     use std::path::PathBuf;
 
