@@ -23,12 +23,13 @@ use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::process::{self, ExitCode};
 
-use chrono::Local;
+use chrono::{Days, Local};
 use clap::Parser;
 
+use appointments::Schedule;
 use cli::{Cli, Command};
 use commands::{Owner, Scope};
-use dates::Calendar;
+use dates::{Calendar, Period};
 use output::Style;
 use picker::TerminalPrompt;
 use vault::Vault;
@@ -130,13 +131,27 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 &mut out,
             )?
         }
-        Command::Agenda { project } => commands::agenda(
-            &todos_of(Owner::Me)?,
-            project.as_deref(),
-            today,
-            style,
-            &mut out,
-        )?,
+        Command::Agenda { project } => {
+            let shown_days = Period {
+                from: today,
+                until: today + Days::new(u64::from(settings.calendar_days - 1)),
+            };
+            let schedule = match project {
+                Some(_) => Schedule::default(),
+                None => {
+                    appointments::load(&settings.calendars, &shown_days, appointments::local_zone())
+                }
+            };
+            commands::agenda(
+                &todos_of(Owner::Me)?,
+                &schedule,
+                &shown_days,
+                project.as_deref(),
+                today,
+                style,
+                &mut out,
+            )?
+        }
         Command::Archive => {
             commands::archive(&vault, today, settings.archive_after_days, &mut out)?
         }

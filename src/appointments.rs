@@ -1,7 +1,11 @@
+mod feed;
 mod timezones;
 
 use std::collections::HashMap;
+use std::env;
 use std::fmt;
+use std::panic;
+use std::thread;
 
 use chrono::{DateTime, Days, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc};
 use chrono_tz::Tz;
@@ -9,10 +13,13 @@ use icalendar::{
     Calendar, CalendarDateTime, Component, DatePerhapsTime, Event, EventLike, EventStatus,
 };
 
+use crate::config::CalendarSource;
 use crate::dates::Period;
+use feed::DownloadError;
 
 const MOST_OCCURRENCES_PER_EVENT: u16 = 1000;
 const UNTITLED: &str = "(no title)";
+const ZONE_VARIABLE: &str = "TZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Appointment {
@@ -54,7 +61,11 @@ impl When {
         self.first_day() <= period.until && self.last_day() >= period.from
     }
 
-    fn starting_time(&self) -> Option<NaiveTime> {
+    pub fn covers(&self, day: NaiveDate) -> bool {
+        self.first_day() <= day && day <= self.last_day()
+    }
+
+    pub fn starting_time(&self) -> Option<NaiveTime> {
         match self {
             Self::AllDay { .. } => None,
             Self::Timed { start, .. } => Some(start.time()),
@@ -78,6 +89,87 @@ impl fmt::Display for NotACalendar {
 }
 
 impl std::error::Error for NotACalendar {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Planned {
+    pub calendar: String,
+    pub appointment: Appointment,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Schedule {
+    pub planned: Vec<Planned>,
+    pub problems: Vec<String>,
+}
+
+pub fn load(sources: &[CalendarSource], period: &Period, zone: Tz) -> Schedule {
+    gather(sources, period, zone, feed::download)
+}
+
+fn gather(
+    sources: &[CalendarSource],
+    period: &Period,
+    zone: Tz,
+    download: impl Fn(&str) -> Result<String, DownloadError> + Sync,
+) -> Schedule {
+    let download = &download;
+    let downloads: Vec<Result<String, DownloadError>> = thread::scope(|scope| {
+        let running: Vec<_> = sources
+            .iter()
+            .map(|source| scope.spawn(move || download(&source.url)))
+            .collect();
+        running
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|panicked| panic::resume_unwind(panicked))
+            })
+            .collect()
+    });
+
+    let mut schedule = Schedule::default();
+    for (source, downloaded) in sources.iter().zip(downloads) {
+        let appointments = downloaded
+            .map_err(|error| error.to_string())
+            .and_then(|ics| read(&ics, period, zone).map_err(|error| error.to_string()));
+        match appointments {
+            Ok(appointments) => {
+                schedule
+                    .planned
+                    .extend(appointments.found.into_iter().map(|appointment| Planned {
+                        calendar: source.name.clone(),
+                        appointment,
+                    }));
+                schedule.problems.extend(
+                    appointments.unreadable.into_iter().map(|title| {
+                        format!("Calendar '{}': could not read '{title}'", source.name)
+                    }),
+                );
+            }
+            Err(reason) => schedule.problems.push(format!(
+                "Could not load calendar '{}': {reason}",
+                source.name
+            )),
+        }
+    }
+    schedule
+}
+
+pub fn local_zone() -> Tz {
+    zone_from(
+        env::var(ZONE_VARIABLE).ok(),
+        iana_time_zone::get_timezone().ok(),
+    )
+}
+
+fn zone_from(variable: Option<String>, system: Option<String>) -> Tz {
+    [variable, system]
+        .into_iter()
+        .flatten()
+        .find_map(|name| name.trim_start_matches(':').parse().ok())
+        .unwrap_or(Tz::UTC)
+}
 
 pub fn read(ics: &str, period: &Period, zone: Tz) -> Result<Appointments, NotACalendar> {
     let calendar: Calendar = timezones::with_known_zones(ics)
@@ -721,6 +813,119 @@ mod tests {
             appointments.unreadable,
             ["Kapotte herhaling", "Zonder begin"]
         );
+    }
+
+    fn source(name: &str, url: &str) -> CalendarSource {
+        CalendarSource {
+            name: name.to_string(),
+            url: url.to_string(),
+        }
+    }
+
+    fn fake_download(url: &str) -> Result<String, DownloadError> {
+        match url {
+            "https://example.com/werk.ics" => Ok(calendar(&[
+                "UID:1
+                 SUMMARY:Stand-up
+                 DTSTART:20261201T083000Z",
+                "UID:2
+                 SUMMARY:Kapotte herhaling
+                 DTSTART;TZID=Europe/Brussels:20261201T090000
+                 RRULE:FREQ=SOMETIMES",
+            ])),
+            "https://example.com/thuis.ics" => Ok(calendar(&["UID:1
+                 SUMMARY:Tandarts
+                 DTSTART:20261201T150000Z"])),
+            "https://example.com/kapot.ics" => Ok("<html>Not found</html>".to_string()),
+            _ => Err(DownloadError(
+                "could not reach the server; are you offline?".to_string(),
+            )),
+        }
+    }
+
+    #[test]
+    fn gathers_the_appointments_of_every_calendar_with_its_name() {
+        let schedule = gather(
+            &[
+                source("werk", "https://example.com/werk.ics"),
+                source("thuis", "https://example.com/thuis.ics"),
+            ],
+            &period(day(12, 1), day(12, 1)),
+            Brussels,
+            fake_download,
+        );
+
+        assert_eq!(
+            schedule.planned,
+            vec![
+                Planned {
+                    calendar: "werk".to_string(),
+                    appointment: timed("Stand-up", at(12, 1, 9, 30), at(12, 1, 9, 30)),
+                },
+                Planned {
+                    calendar: "thuis".to_string(),
+                    appointment: timed("Tandarts", at(12, 1, 16, 0), at(12, 1, 16, 0)),
+                },
+            ]
+        );
+        assert_eq!(
+            schedule.problems,
+            ["Calendar 'werk': could not read 'Kapotte herhaling'"]
+        );
+    }
+
+    #[test]
+    fn a_calendar_that_does_not_load_is_a_problem_not_an_error() {
+        let schedule = gather(
+            &[
+                source("weg", "https://example.com/weg.ics"),
+                source("kapot", "https://example.com/kapot.ics"),
+                source("thuis", "https://example.com/thuis.ics"),
+            ],
+            &period(day(12, 1), day(12, 1)),
+            Brussels,
+            fake_download,
+        );
+
+        assert_eq!(schedule.planned.len(), 1);
+        assert_eq!(
+            schedule.problems[0],
+            "Could not load calendar 'weg': could not reach the server; are you offline?"
+        );
+        assert!(
+            schedule.problems[1]
+                .starts_with("Could not load calendar 'kapot': not an iCalendar file: "),
+            "{}",
+            schedule.problems[1]
+        );
+    }
+
+    #[test]
+    fn the_time_zone_variable_wins_over_the_system_zone() {
+        assert_eq!(
+            zone_from(
+                Some(":Asia/Tokyo".to_string()),
+                Some("Europe/Brussels".to_string())
+            ),
+            chrono_tz::Asia::Tokyo
+        );
+        assert_eq!(
+            zone_from(Some(String::new()), Some("Europe/Brussels".to_string())),
+            Brussels
+        );
+        assert_eq!(zone_from(None, None), Tz::UTC);
+    }
+
+    #[test]
+    fn covers_every_day_from_its_first_to_its_last() {
+        let leave = When::AllDay {
+            first: day(11, 30),
+            last: day(12, 4),
+        };
+
+        assert!(!leave.covers(day(11, 29)));
+        assert!(leave.covers(day(12, 2)));
+        assert!(!leave.covers(day(12, 5)));
     }
 
     #[test]

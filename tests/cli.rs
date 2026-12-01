@@ -1,7 +1,10 @@
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::thread;
 
 use tempfile::TempDir;
 
@@ -89,6 +92,33 @@ fn failed(output: Output) -> String {
     String::from_utf8(output.stderr).unwrap()
 }
 
+fn serve_once(body: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let (mut connection, _) = listener.accept().unwrap();
+        let mut request = BufReader::new(connection.try_clone().unwrap());
+        let mut line = String::new();
+        while request.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+            line.clear();
+        }
+        write!(
+            connection,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/calendar\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    });
+    format!("http://{address}/calendar.ics")
+}
+
+fn closed_address() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    format!("http://{address}/calendar.ics")
+}
+
 fn git(directory: &Path, arguments: &[&str]) {
     let status = Command::new("git")
         .arg("-C")
@@ -123,6 +153,52 @@ fn a_todo_added_to_the_inbox_shows_up_in_every_list() {
     assert_eq!(
         sandbox.vt(&["agenda"]),
         "2099-01-15           Call the plumber  (Inbox)\n"
+    );
+}
+
+#[test]
+fn the_agenda_shows_todays_appointments_from_a_calendar() {
+    let sandbox = Sandbox::new();
+    let url = serve_once(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//vt//test//EN\r\n\
+         BEGIN:VEVENT\r\nUID:1\r\nSUMMARY:Container buitenzetten\r\n\
+         DTSTART;VALUE=DATE:20200101\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\n\
+         END:VCALENDAR\r\n",
+    );
+    fs::create_dir_all(sandbox.path("config/vt")).unwrap();
+    fs::write(
+        sandbox.path("config/vt/config.toml"),
+        format!("calendar_days = 1\ncalendars = [{{ name = \"thuis\", url = \"{url}\" }}]\n"),
+    )
+    .unwrap();
+
+    let agenda = sandbox.vt(&["agenda"]);
+
+    assert_eq!(agenda.lines().count(), 1, "{agenda}");
+    assert!(
+        agenda.ends_with("  today    all day      Container buitenzetten  (thuis)\n"),
+        "{agenda}"
+    );
+}
+
+#[test]
+fn the_agenda_still_shows_todos_when_a_calendar_cannot_be_reached() {
+    let sandbox = Sandbox::new();
+    fs::create_dir_all(sandbox.path("config/vt")).unwrap();
+    fs::write(
+        sandbox.path("config/vt/config.toml"),
+        format!(
+            "calendars = [{{ name = \"werk\", url = \"{}\" }}]\n",
+            closed_address()
+        ),
+    )
+    .unwrap();
+    sandbox.note("Inbox.md", "- [ ] Call the plumber 📅 2099-01-15\n");
+
+    assert_eq!(
+        sandbox.vt(&["agenda"]),
+        "2099-01-15           Call the plumber  (Inbox)\n\
+         Could not load calendar 'werk': could not reach the server; are you offline?\n"
     );
 }
 
